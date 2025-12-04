@@ -1,0 +1,504 @@
+const express = require('express');
+const router = express.Router();
+const Course = require('../models/Course');
+
+// Import auth middleware
+const auth = require('../middleware/auth');
+
+// Get my courses (tutor only) - MUST be before /:id route
+router.get('/my-courses', auth, async (req, res) => {
+  try {
+    if (req.user.role !== 'tutor' && req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Access denied. Tutors and admins only.' });
+    }
+
+    console.log('Fetching courses for user:', req.user.userId, 'role:', req.user.role);
+
+    const courses = await Course.find({ tutor: req.user.userId })
+      .populate('tutor', 'name email')
+      .sort({ createdAt: -1 });
+
+    console.log('Found courses:', courses.length);
+
+    res.json(courses);
+  } catch (error) {
+    console.error('Error fetching my courses:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Get all courses (with filters) - No auth required, but uses optional auth for filtering
+router.get('/', async (req, res, next) => {
+  // Try to authenticate, but don't fail if no token
+  if (req.headers.authorization) {
+    try {
+      await auth(req, res, () => {});
+    } catch (error) {
+      // Continue without auth
+    }
+  }
+  
+  try {
+    const { status, category, level, search, freeOnly } = req.query;
+    const filter = {};
+
+    console.log('User making request:', req.user);
+    console.log('Query params:', req.query);
+
+    // Only show published courses to non-authenticated users
+    // Show courses based on role for authenticated users
+    if (req.user) {
+      if (req.user.role === 'admin') {
+        // Admin can see all courses, filter by status if provided
+        if (status) {
+          filter.status = status;
+        }
+        // If no status filter, show all courses
+      } else if (req.user.role === 'tutor') {
+        // Tutors can see their own courses and published courses
+        if (status) {
+          filter.status = status;
+        } else {
+          filter.status = 'published';
+        }
+      } else {
+        // Students can only see published courses
+        filter.status = 'published';
+      }
+    } else {
+      // Unauthenticated users can only see published courses
+      filter.status = 'published';
+    }
+
+    if (category) filter.category = category;
+    if (level) filter.level = level;
+    if (freeOnly === 'true') {
+      filter.$or = [{ isFree: true }, { price: 0 }];
+    }
+    if (search) {
+      filter.$or = [
+        { title: { $regex: search, $options: 'i' } },
+        { description: { $regex: search, $options: 'i' } }
+      ];
+    }
+
+    console.log('Course filter:', JSON.stringify(filter));
+
+    const courses = await Course.find(filter)
+      .populate('tutor', 'name email')
+      .sort({ createdAt: -1 });
+
+    console.log(`Found ${courses.length} courses`);
+
+    res.json({ courses });
+  } catch (error) {
+    console.error('Error fetching courses:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Get single course by ID - No auth required
+router.get('/:id', async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.id)
+      .populate('tutor', 'name email');
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    res.json({ course });
+  } catch (error) {
+    console.error('Error fetching course:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Create course (Tutor/Admin)
+router.post('/', auth, async (req, res) => {
+  try {
+    console.log('=== CREATE COURSE REQUEST ===');
+    console.log('User:', req.user);
+    console.log('Request body:', req.body);
+
+    const {
+      title,
+      description,
+      category,
+      level,
+      price,
+      duration,
+      learningOutcomes,
+      prerequisites
+    } = req.body;
+
+    // Validate required fields
+    if (!title || !description || !category) {
+      console.log('Validation failed: missing required fields');
+      return res.status(400).json({ 
+        message: 'Missing required fields',
+        required: ['title', 'description', 'category']
+      });
+    }
+
+    const courseData = {
+      title,
+      description,
+      tutor: req.user.userId,
+      category,
+      level: level || 'beginner',
+      price: price || 0,
+      duration: duration || 0,
+      learningOutcomes: learningOutcomes || [],
+      prerequisites: prerequisites || []
+    };
+
+    // Admin courses are automatically published
+    if (req.user.role === 'admin') {
+      courseData.status = 'published';
+    } else {
+      courseData.status = 'draft';
+    }
+
+    console.log('Creating course with data:', courseData);
+
+    const course = await Course.create(courseData);
+    console.log('Course created successfully:', course._id);
+
+    await course.populate('tutor', 'name email');
+
+    res.status(201).json({ 
+      message: 'Course created successfully',
+      course 
+    });
+  } catch (error) {
+    console.error('Error creating course:', error);
+    res.status(500).json({ 
+      message: 'Server error', 
+      error: error.message,
+      stack: process.env.NODE_ENV === 'development' ? error.stack : undefined
+    });
+  }
+});
+
+// Update course (Tutor - own courses only, Admin - all courses)
+router.put('/:id', auth, async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.id);
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    // Check authorization
+    if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
+      return res.status(403).json({ message: 'Not authorized to update this course' });
+    }
+
+    const {
+      title,
+      description,
+      category,
+      level,
+      price,
+      duration,
+      learningOutcomes,
+      prerequisites
+    } = req.body;
+
+    if (title) course.title = title;
+    if (description) course.description = description;
+    if (category) course.category = category;
+    if (level) course.level = level;
+    if (price !== undefined) course.price = price;
+    if (duration !== undefined) course.duration = duration;
+    if (learningOutcomes) course.learningOutcomes = learningOutcomes;
+    if (prerequisites) course.prerequisites = prerequisites;
+
+    await course.save();
+    await course.populate('tutor', 'name email');
+
+    res.json({ message: 'Course updated successfully', course });
+  } catch (error) {
+    console.error('Error updating course:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Delete course (Tutor - own courses only, Admin - all courses)
+router.delete('/:id', auth, async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.id);
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    // Check authorization
+    if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
+      return res.status(403).json({ message: 'Not authorized to delete this course' });
+    }
+
+    await Course.findByIdAndDelete(req.params.id);
+
+    res.json({ message: 'Course deleted successfully' });
+  } catch (error) {
+    console.error('Error deleting course:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Submit course for approval (Tutor only)
+router.put('/:id/submit', auth, async (req, res) => {
+  try {
+    // Check if user is tutor
+    if (req.user.role !== 'tutor') {
+      return res.status(403).json({ message: 'Only tutors can submit courses for approval' });
+    }
+
+    const course = await Course.findById(req.params.id);
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    if (course.tutor.toString() !== req.user.userId) {
+      return res.status(403).json({ message: 'Not authorized to submit this course' });
+    }
+
+    if (course.status !== 'draft' && course.status !== 'rejected') {
+      return res.status(400).json({ message: 'Course cannot be submitted in current status' });
+    }
+
+    course.status = 'pending';
+    course.rejectionReason = undefined;
+    await course.save();
+
+    // Send notification to tutor
+    try {
+      const { sendNotification } = require('../utils/notificationHelper');
+      await sendNotification(course.tutor, 'course_approval', {
+        courseTitle: course.title,
+        courseId: course._id
+      });
+    } catch (notifError) {
+      console.error('Error sending notification:', notifError);
+    }
+
+    res.json({ message: 'Course submitted for approval', course });
+  } catch (error) {
+    console.error('Error submitting course:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Approve course (Admin only)
+router.put('/:id/approve', auth, async (req, res) => {
+  try {
+    // Check if user is admin
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Only admins can approve courses' });
+    }
+
+    const course = await Course.findById(req.params.id).populate('tutor', 'name email');
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    course.status = 'published';
+    course.rejectionReason = undefined;
+    await course.save();
+
+    // Send notification to tutor
+    try {
+      const { sendNotification } = require('../utils/notificationHelper');
+      await sendNotification(course.tutor._id, 'course_approved', {
+        courseTitle: course.title,
+        courseId: course._id
+      });
+    } catch (notifError) {
+      console.error('Error sending notification:', notifError);
+    }
+
+    res.json({ message: 'Course approved successfully', course });
+  } catch (error) {
+    console.error('Error approving course:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Reject course (Admin only)
+router.put('/:id/reject', auth, async (req, res) => {
+  try {
+    // Check if user is admin
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Only admins can reject courses' });
+    }
+
+    const { reason } = req.body;
+
+    if (!reason) {
+      return res.status(400).json({ message: 'Rejection reason is required' });
+    }
+
+    const course = await Course.findById(req.params.id).populate('tutor', 'name email');
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    course.status = 'rejected';
+    course.rejectionReason = reason;
+    await course.save();
+
+    // Send notification to tutor
+    try {
+      const { sendNotification } = require('../utils/notificationHelper');
+      await sendNotification(course.tutor._id, 'course_rejected', {
+        courseTitle: course.title,
+        courseId: course._id,
+        reason: reason
+      });
+    } catch (notifError) {
+      console.error('Error sending notification:', notifError);
+    }
+
+    res.json({ message: 'Course rejected', course });
+  } catch (error) {
+    console.error('Error rejecting course:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Add module to course (Tutor/Admin)
+router.post('/:id/modules', auth, async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.id);
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    // Check authorization
+    if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
+      return res.status(403).json({ message: 'Not authorized' });
+    }
+
+    const { title, description, duration, lessons } = req.body;
+
+    course.modules.push({
+      title,
+      description,
+      duration: duration || 0,
+      lessons: lessons || []
+    });
+
+    await course.save();
+
+    res.json({ message: 'Module added successfully', course });
+  } catch (error) {
+    console.error('Error adding module:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Update module (Tutor/Admin)
+router.put('/:id/modules/:moduleId', auth, async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.id);
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    // Check authorization
+    if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
+      return res.status(403).json({ message: 'Not authorized' });
+    }
+
+    const module = course.modules.id(req.params.moduleId);
+
+    if (!module) {
+      return res.status(404).json({ message: 'Module not found' });
+    }
+
+    const { title, description, duration } = req.body;
+
+    if (title) module.title = title;
+    if (description) module.description = description;
+    if (duration !== undefined) module.duration = duration;
+
+    await course.save();
+
+    res.json({ message: 'Module updated successfully', course });
+  } catch (error) {
+    console.error('Error updating module:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Delete module (Tutor/Admin)
+router.delete('/:id/modules/:moduleId', auth, async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.id);
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    // Check authorization
+    if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
+      return res.status(403).json({ message: 'Not authorized' });
+    }
+
+    course.modules.pull(req.params.moduleId);
+    await course.save();
+
+    res.json({ message: 'Module deleted successfully', course });
+  } catch (error) {
+    console.error('Error deleting module:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Add lesson to module (Tutor/Admin)
+router.post('/:id/modules/:moduleId/lessons', auth, async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.id);
+
+    if (!course) {
+      return res.status(404).json({ message: 'Course not found' });
+    }
+
+    // Check authorization
+    if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
+      return res.status(403).json({ message: 'Not authorized' });
+    }
+
+    const module = course.modules.id(req.params.moduleId);
+
+    if (!module) {
+      return res.status(404).json({ message: 'Module not found' });
+    }
+
+    const { title, type, content, videoUrl, duration } = req.body;
+
+    module.lessons.push({
+      title,
+      type: type || 'video',
+      content,
+      videoUrl,
+      duration: duration || 0
+    });
+
+    await course.save();
+
+    res.json({ message: 'Lesson added successfully', course });
+  } catch (error) {
+    console.error('Error adding lesson:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+module.exports = router;
