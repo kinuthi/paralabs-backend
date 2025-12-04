@@ -1,0 +1,4 @@
+
+// Add this to your server.js where other routes are registered:
+app.use('/api/contact', require('./src/routes/contactRoutes'));
+

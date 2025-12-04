@@ -299,6 +299,64 @@ const notificationMessages = {
       </body>
       </html>
     `
+  },
+  contact_message: {
+    title: 'New Contact Message',
+    message: (data) => `${data.name} sent a message: "${data.subject}"`,
+    emailSubject: (data) => `New Contact Message - ${data.subject}`,
+    emailTemplate: (data, userName) => `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+          .header { background: linear-gradient(135deg, #1976D2 0%, #42A5F5 100%); color: white; padding: 30px; text-align: center; border-radius: 10px 10px 0 0; }
+          .content { background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px; }
+          .message-box { background: white; border-left: 4px solid #1976D2; padding: 20px; margin: 20px 0; border-radius: 4px; }
+          .info-row { padding: 8px 0; border-bottom: 1px solid #eee; }
+          .footer { text-align: center; padding: 20px; color: #666; font-size: 12px; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>📧 New Contact Message</h1>
+          </div>
+          <div class="content">
+            <h2>Hello ${userName},</h2>
+            <p>You have received a new contact message from the website:</p>
+            
+            <div class="message-box">
+              <div class="info-row">
+                <strong>From:</strong> ${data.name}
+              </div>
+              <div class="info-row">
+                <strong>Email:</strong> ${data.email}
+              </div>
+              <div class="info-row">
+                <strong>Subject:</strong> ${data.subject}
+              </div>
+            </div>
+            
+            <h3>Message:</h3>
+            <div class="message-box">
+              <p>${data.message}</p>
+            </div>
+            
+            <p style="margin-top: 20px; color: #666; font-size: 14px;">
+              Please respond to this inquiry at your earliest convenience by replying to: ${data.email}
+            </p>
+            
+            <p>Best regards,<br>Cleaning School Kenya System</p>
+          </div>
+          <div class="footer">
+            <p>&copy; 2025 Cleaning School Kenya. All rights reserved.</p>
+          </div>
+        </div>
+      </body>
+      </html>
+    `
   }
 };
 

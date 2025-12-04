@@ -12,11 +12,14 @@ const notificationSchema = new mongoose.Schema({
       'enrollment',
       'course_approved',
       'course_rejected',
+      'course_pending_approval',
       'new_course',
       'payment_success',
       'course_completed',
+      'student_completed_course',
       'new_review',
       'role_changed',
+      'contact_message',
       'system'
     ],
     required: true
