@@ -52,6 +52,7 @@ const courseSchema = new mongoose.Schema({
     default: 0
   },
   thumbnail: String,
+  coverImage: String, // ✅ ADD THIS LINE
   learningOutcomes: [String],
   prerequisites: [String],
   modules: [moduleSchema],
@@ -78,7 +79,6 @@ const courseSchema = new mongoose.Schema({
 });
 
 // Middleware to automatically set isFree based on price
-// Updated to use async function without next parameter (Mongoose 7+)
 courseSchema.pre('save', async function() {
   this.isFree = this.price === 0;
   return;

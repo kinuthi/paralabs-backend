@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const Course = require('../models/Course');
+const User = require('../models/User');
+const { upload, deleteFromSpaces } = require('../config/upload');
 
 // Import auth middleware
 const auth = require('../middleware/auth');
@@ -37,7 +39,7 @@ router.get('/', async (req, res, next) => {
       // Continue without auth
     }
   }
-  
+
   try {
     const { status, category, level, search, freeOnly } = req.query;
     const filter = {};
@@ -114,12 +116,13 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// Create course (Tutor/Admin)
-router.post('/', auth, async (req, res) => {
+// Create course (Tutor/Admin) with image upload
+router.post('/', auth, upload.single('coverImage'), async (req, res) => {
   try {
     console.log('=== CREATE COURSE REQUEST ===');
     console.log('User:', req.user);
     console.log('Request body:', req.body);
+    console.log('Request file:', req.file);
 
     const {
       title,
@@ -135,7 +138,13 @@ router.post('/', auth, async (req, res) => {
     // Validate required fields
     if (!title || !description || !category) {
       console.log('Validation failed: missing required fields');
-      return res.status(400).json({ 
+      
+      // Delete uploaded file if validation fails
+      if (req.file && req.file.location) {
+        await deleteFromSpaces(req.file.location);
+      }
+      
+      return res.status(400).json({
         message: 'Missing required fields',
         required: ['title', 'description', 'category']
       });
@@ -147,11 +156,17 @@ router.post('/', auth, async (req, res) => {
       tutor: req.user.userId,
       category,
       level: level || 'beginner',
-      price: price || 0,
-      duration: duration || 0,
-      learningOutcomes: learningOutcomes || [],
-      prerequisites: prerequisites || []
+      price: price ? parseFloat(price) : 0,
+      duration: duration ? parseInt(duration) : 0,
+      learningOutcomes: learningOutcomes ? JSON.parse(learningOutcomes) : [],
+      prerequisites: prerequisites ? JSON.parse(prerequisites) : []
     };
+
+    // Add cover image URL if uploaded
+    if (req.file && req.file.location) {
+      courseData.coverImage = req.file.location;
+      console.log('Cover image URL:', req.file.location);
+    }
 
     // Admin courses are automatically published
     if (req.user.role === 'admin') {
@@ -167,31 +182,50 @@ router.post('/', auth, async (req, res) => {
 
     await course.populate('tutor', 'name email');
 
-    res.status(201).json({ 
+    res.status(201).json({
       message: 'Course created successfully',
-      course 
+      course
     });
   } catch (error) {
     console.error('Error creating course:', error);
-    res.status(500).json({ 
-      message: 'Server error', 
+    
+    // Delete uploaded file if course creation fails
+    if (req.file && req.file.location) {
+      await deleteFromSpaces(req.file.location);
+    }
+    
+    res.status(500).json({
+      message: 'Server error',
       error: error.message,
       stack: process.env.NODE_ENV === 'development' ? error.stack : undefined
     });
   }
 });
 
-// Update course (Tutor - own courses only, Admin - all courses)
-router.put('/:id', auth, async (req, res) => {
+// Update course (Tutor - own courses only, Admin - all courses) with optional image upload
+router.put('/:id', auth, upload.single('coverImage'), async (req, res) => {
   try {
+    console.log('=== UPDATE COURSE REQUEST ===');
+    console.log('User:', req.user);
+    console.log('Request body:', req.body);
+    console.log('Request file:', req.file);
+
     const course = await Course.findById(req.params.id);
 
     if (!course) {
+      // Delete uploaded file if course not found
+      if (req.file && req.file.location) {
+        await deleteFromSpaces(req.file.location);
+      }
       return res.status(404).json({ message: 'Course not found' });
     }
 
     // Check authorization
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
+      // Delete uploaded file if not authorized
+      if (req.file && req.file.location) {
+        await deleteFromSpaces(req.file.location);
+      }
       return res.status(403).json({ message: 'Not authorized to update this course' });
     }
 
@@ -210,10 +244,20 @@ router.put('/:id', auth, async (req, res) => {
     if (description) course.description = description;
     if (category) course.category = category;
     if (level) course.level = level;
-    if (price !== undefined) course.price = price;
-    if (duration !== undefined) course.duration = duration;
-    if (learningOutcomes) course.learningOutcomes = learningOutcomes;
-    if (prerequisites) course.prerequisites = prerequisites;
+    if (price !== undefined) course.price = parseFloat(price);
+    if (duration !== undefined) course.duration = parseInt(duration);
+    if (learningOutcomes) course.learningOutcomes = JSON.parse(learningOutcomes);
+    if (prerequisites) course.prerequisites = JSON.parse(prerequisites);
+
+    // Handle cover image update
+    if (req.file && req.file.location) {
+      // Delete old image if exists
+      if (course.coverImage) {
+        await deleteFromSpaces(course.coverImage);
+      }
+      course.coverImage = req.file.location;
+      console.log('Updated cover image:', req.file.location);
+    }
 
     await course.save();
     await course.populate('tutor', 'name email');
@@ -221,6 +265,12 @@ router.put('/:id', auth, async (req, res) => {
     res.json({ message: 'Course updated successfully', course });
   } catch (error) {
     console.error('Error updating course:', error);
+    
+    // Delete uploaded file if update fails
+    if (req.file && req.file.location) {
+      await deleteFromSpaces(req.file.location);
+    }
+    
     res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
@@ -237,6 +287,11 @@ router.delete('/:id', auth, async (req, res) => {
     // Check authorization
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
       return res.status(403).json({ message: 'Not authorized to delete this course' });
+    }
+
+    // Delete cover image from Spaces if exists
+    if (course.coverImage) {
+      await deleteFromSpaces(course.coverImage);
     }
 
     await Course.findByIdAndDelete(req.params.id);
@@ -274,13 +329,19 @@ router.put('/:id/submit', auth, async (req, res) => {
     course.rejectionReason = undefined;
     await course.save();
 
-    // Send notification to tutor
+    // Send notification to admins
     try {
       const { sendNotification } = require('../utils/notificationHelper');
-      await sendNotification(course.tutor, 'course_approval', {
-        courseTitle: course.title,
-        courseId: course._id
-      });
+      const admins = await User.find({ role: 'admin' });
+      const tutor = await User.findById(req.user.userId);
+      
+      for (const admin of admins) {
+        await sendNotification(admin._id, 'course_pending_approval', {
+          courseTitle: course.title,
+          courseId: course._id,
+          tutorName: tutor.name
+        });
+      }
     } catch (notifError) {
       console.error('Error sending notification:', notifError);
     }
