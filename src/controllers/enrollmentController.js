@@ -1,5 +1,7 @@
 const Enrollment = require('../models/Enrollment');
 const Course = require('../models/Course');
+const User = require('../models/User');
+const { sendNotification } = require('../utils/notificationHelper');
 
 exports.getMyEnrollments = async (req, res) => {
     try {
@@ -39,41 +41,54 @@ exports.getEnrollmentProgress = async (req, res) => {
 
 exports.updateProgress = async (req, res) => {
     try {
-        const { lessonId } = req.body;
+        const { progress, completedLessons } = req.body;
 
         const enrollment = await Enrollment.findOne({
             student: req.user.id,
             course: req.params.courseId
-        });
+        }).populate('course');
 
         if (!enrollment) {
             return res.status(404).json({ message: 'Enrollment not found' });
         }
 
-        const lessonExists = enrollment.completedLessons.some(
-            lesson => lesson.lessonId === lessonId
-        );
+        const wasCompleted = enrollment.status === 'completed';
 
-        if (!lessonExists) {
-            enrollment.completedLessons.push({
-                lessonId,
-                completedAt: new Date()
-            });
+        if (progress !== undefined) {
+            enrollment.progress = progress;
         }
 
-        enrollment.lastAccessedLesson = lessonId;
+        if (completedLessons !== undefined) {
+            enrollment.completedLessons = completedLessons;
+        }
+
         enrollment.lastAccessedAt = new Date();
 
-        const course = await Course.findById(req.params.courseId);
-        const totalLessons = course.modules.reduce((acc, module) =>
-            acc + module.lessons.length, 0
-        );
-
-        enrollment.progress = (enrollment.completedLessons.length / totalLessons) * 100;
-
-        if (enrollment.progress === 100) {
+        // Check if course just completed
+        if (progress === 100 && !wasCompleted) {
             enrollment.status = 'completed';
             enrollment.completedAt = new Date();
+
+            // Send completion notification to student
+            try {
+                const student = await User.findById(req.user.id);
+                
+                await sendNotification(req.user.id, 'course_completed', {
+                    courseTitle: enrollment.course.title,
+                    courseId: enrollment.course._id
+                });
+
+                // Send notification to tutor about student completion
+                await sendNotification(enrollment.course.tutor, 'student_completed_course', {
+                    courseTitle: enrollment.course.title,
+                    courseId: enrollment.course._id,
+                    studentName: student.name
+                });
+                
+                console.log('✅ Course completion notifications sent');
+            } catch (notifError) {
+                console.error('Error sending completion notification:', notifError);
+            }
         }
 
         await enrollment.save();

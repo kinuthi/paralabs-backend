@@ -1,4 +1,6 @@
 const Course = require('../models/Course');
+const User = require('../models/User');
+const { sendNotification } = require('../utils/notificationHelper');
 
 exports.createCourse = async (req, res) => {
     try {
@@ -114,12 +116,108 @@ exports.approveCourse = async (req, res) => {
     try {
         const course = await Course.findByIdAndUpdate(
             req.params.id,
-            { status: 'pending' },
+            { status: 'published', rejectionReason: undefined },
             { new: true }
-        );
+        ).populate('tutor', 'name email');
 
         if (!course) {
             return res.status(404).json({ message: 'Course not found' });
+        }
+
+        // Send notification to tutor
+        try {
+            await sendNotification(course.tutor._id, 'course_approved', {
+                courseTitle: course.title,
+                courseId: course._id
+            });
+            console.log('✅ Course approval notification sent to tutor');
+        } catch (notifError) {
+            console.error('Error sending notification:', notifError);
+        }
+
+        res.json({
+            success: true,
+            course
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+exports.rejectCourse = async (req, res) => {
+    try {
+        const { reason } = req.body;
+
+        if (!reason) {
+            return res.status(400).json({ message: 'Rejection reason is required' });
+        }
+
+        const course = await Course.findByIdAndUpdate(
+            req.params.id,
+            { status: 'rejected', rejectionReason: reason },
+            { new: true }
+        ).populate('tutor', 'name email');
+
+        if (!course) {
+            return res.status(404).json({ message: 'Course not found' });
+        }
+
+        // Send notification to tutor
+        try {
+            await sendNotification(course.tutor._id, 'course_rejected', {
+                courseTitle: course.title,
+                courseId: course._id,
+                reason: reason
+            });
+            console.log('✅ Course rejection notification sent to tutor');
+        } catch (notifError) {
+            console.error('Error sending notification:', notifError);
+        }
+
+        res.json({
+            success: true,
+            course
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+exports.submitForApproval = async (req, res) => {
+    try {
+        const course = await Course.findById(req.params.id);
+
+        if (!course) {
+            return res.status(404).json({ message: 'Course not found' });
+        }
+
+        if (course.tutor.toString() !== req.user.id) {
+            return res.status(403).json({ message: 'Not authorized to submit this course' });
+        }
+
+        if (course.status !== 'draft' && course.status !== 'rejected') {
+            return res.status(400).json({ message: 'Course cannot be submitted in current status' });
+        }
+
+        course.status = 'pending';
+        course.rejectionReason = undefined;
+        await course.save();
+
+        // Send notification to all admins
+        try {
+            const admins = await User.find({ role: 'admin' });
+            const tutor = await User.findById(req.user.id);
+            
+            for (const admin of admins) {
+                await sendNotification(admin._id, 'course_pending_approval', {
+                    courseTitle: course.title,
+                    courseId: course._id,
+                    tutorName: tutor.name
+                });
+            }
+            console.log(`✅ Course pending approval notifications sent to ${admins.length} admins`);
+        } catch (notifError) {
+            console.error('Error sending notification:', notifError);
         }
 
         res.json({
