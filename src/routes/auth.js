@@ -5,11 +5,12 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const OTP = require('../models/OTP');
 const auth = require('../middleware/auth');
+const authController = require('../controllers/authController');
 
 // Register
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password, role, phone, otp } = req.body;
+    const { name, email, password, role, phone, otp, deviceId, deviceName, deviceType } = req.body;
 
     // Validate required fields
     if (!name || !email || !password) {
@@ -18,9 +19,9 @@ router.post('/register', async (req, res) => {
 
     // Check if OTP is provided
     if (!otp) {
-      return res.status(400).json({ 
+      return res.status(400).json({
         message: 'OTP verification required',
-        requiresOTP: true 
+        requiresOTP: true
       });
     }
 
@@ -53,16 +54,32 @@ router.post('/register', async (req, res) => {
       isActive: true,
     });
 
+    // For students, register device
+    if (user.role === 'student' && deviceId) {
+      try {
+        await user.addDevice({
+          deviceId,
+          deviceName: deviceName || 'Unknown Device',
+          deviceType: deviceType || 'unknown',
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent']
+        });
+      } catch (error) {
+        console.error('Device registration error:', error);
+      }
+    }
+
     // Delete the used OTP
     await OTP.deleteOne({ _id: otpRecord._id });
 
     // Generate JWT token
     const token = jwt.sign(
-      { 
+      {
         id: user._id,
-        userId: user._id,  // Add both for compatibility
-        email: user.email, 
-        role: user.role 
+        userId: user._id,
+        email: user.email,
+        role: user.role,
+        deviceId: deviceId
       },
       process.env.JWT_SECRET,
       { expiresIn: '7d' }
@@ -77,8 +94,10 @@ router.post('/register', async (req, res) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        phone: user.phone,
         emailVerified: user.emailVerified,
         phoneVerified: user.phoneVerified,
+        devices: user.role === 'student' ? user.devices : undefined
       },
     });
   } catch (error) {
@@ -87,69 +106,14 @@ router.post('/register', async (req, res) => {
   }
 });
 
-// Login
-router.post('/login', async (req, res) => {
-  try {
-    const { email, password } = req.body;
-
-    // Validate input
-    if (!email || !password) {
-      return res.status(400).json({ message: 'Please provide email and password' });
-    }
-
-    // Find user
-    const user = await User.findOne({ email: email.toLowerCase() });
-    if (!user) {
-      return res.status(401).json({ message: 'Invalid credentials' });
-    }
-
-    // Check if user is active
-    if (user.isActive === false) {
-      return res.status(403).json({ message: 'Account has been suspended. Please contact support.' });
-    }
-
-    // Verify password
-    const isMatch = await user.comparePassword(password);
-    if (!isMatch) {
-      return res.status(401).json({ message: 'Invalid credentials' });
-    }
-
-    // Generate JWT token
-    const token = jwt.sign(
-      { 
-        id: user._id,
-        userId: user._id,  // Add both for compatibility
-        email: user.email, 
-        role: user.role 
-      },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    res.json({
-      success: true,
-      token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        phone: user.phone,
-        emailVerified: user.emailVerified,
-        phoneVerified: user.phoneVerified,
-      },
-    });
-  } catch (error) {
-    console.error('Login error:', error);
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-});
+// Login - Use controller method
+router.post('/login', authController.login);
 
 // Get current user
 router.get('/me', auth, async (req, res) => {
   try {
     const user = await User.findById(req.user.userId).select('-password');
-    
+
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
@@ -165,6 +129,8 @@ router.get('/me', auth, async (req, res) => {
         emailVerified: user.emailVerified,
         phoneVerified: user.phoneVerified,
         isActive: user.isActive,
+        devices: user.role === 'student' ? user.devices : undefined,
+        maxDevices: user.role === 'student' ? user.maxDevices : undefined
       },
     });
   } catch (error) {
@@ -215,5 +181,10 @@ router.post('/reset-password', async (req, res) => {
     res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
+
+// Device management routes
+router.get('/devices', auth, authController.getDevices);
+router.delete('/devices/:deviceId', auth, authController.removeDevice);
+router.post('/logout', auth, authController.logout);
 
 module.exports = router;

@@ -1,111 +1,80 @@
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
 
-const generateToken = (id) => {
-    return jwt.sign({ id }, process.env.JWT_SECRET || 'your-secret-key', {
-        expiresIn: process.env.JWT_EXPIRE || '30d'
-    });
-};
-
-exports.register = async (req, res) => {
-    try {
-        const { name, email, phone, password, role } = req.body;
-
-        console.log('Registration attempt:', { name, email, phone, role });
-
-        const userExists = await User.findOne({ $or: [{ email }, { phone }] });
-        if (userExists) {
-            return res.status(400).json({ message: 'User already exists' });
-        }
-
-        const user = await User.create({
-            name,
-            email,
-            phone,
-            password,
-            role: role || 'student'
-        });
-
-        const token = generateToken(user._id);
-
-        console.log('User registered successfully:', user.email);
-
-        res.status(201).json({
-            success: true,
-            token,
-            user: {
-                id: user._id,
-                name: user.name,
-                email: user.email,
-                phone: user.phone,
-                role: user.role
-            }
-        });
-    } catch (error) {
-        console.error('Register error:', error);
-        res.status(500).json({ message: error.message });
-    }
-};
-
+// Login with device management
 exports.login = async (req, res) => {
     try {
-        const { email, password } = req.body;
+        const { email, password, deviceId, deviceName, deviceType } = req.body;
 
-        console.log('Login attempt for email:', email);
-
+        // Validate input
         if (!email || !password) {
             return res.status(400).json({ message: 'Please provide email and password' });
         }
 
-        // Select password field explicitly since it's excluded by default
-        const user = await User.findOne({ email }).select('+password');
-
+        // Find user
+        const user = await User.findOne({ email: email.toLowerCase() });
         if (!user) {
-            console.log('User not found:', email);
             return res.status(401).json({ message: 'Invalid credentials' });
         }
 
-        console.log('User found, checking account lock status');
-
-        // Check if account is locked
-        if (user.accountLocked && user.lockUntil && user.lockUntil > Date.now()) {
-            console.log('Account is locked');
-            return res.status(403).json({
-                message: 'Account locked due to too many failed login attempts'
-            });
+        // Check if user is active
+        if (!user.isActive) {
+            return res.status(403).json({ message: 'Account has been suspended. Please contact support.' });
         }
 
-        console.log('Verifying password');
+        // Verify password
+        const isMatch = await user.comparePassword(password);
+        if (!isMatch) {
+            return res.status(401).json({ message: 'Invalid credentials' });
+        }
 
-        // Check password
-        const isPasswordMatch = await user.matchPassword(password);
-
-        if (!isPasswordMatch) {
-            console.log('Password mismatch for user:', email);
-            
-            user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
-
-            if (user.failedLoginAttempts >= 5) {
-                user.accountLocked = true;
-                user.lockUntil = Date.now() + 3600000; // 1 hour
-                console.log('Account locked due to failed attempts');
+        // For students, handle device registration
+        if (user.role === 'student') {
+            if (!deviceId) {
+                return res.status(400).json({
+                    message: 'Device identification required',
+                    requiresDeviceId: true
+                });
             }
 
-            await user.save();
-            return res.status(401).json({ message: 'Invalid credentials' });
+            try {
+                await user.addDevice({
+                    deviceId,
+                    deviceName: deviceName || 'Unknown Device',
+                    deviceType: deviceType || 'unknown',
+                    ipAddress: req.ip,
+                    userAgent: req.headers['user-agent']
+                });
+            } catch (error) {
+                if (error.message.includes('Maximum')) {
+                    return res.status(403).json({
+                        success: false,
+                        message: error.message,
+                        code: 'DEVICE_LIMIT_REACHED',
+                        devices: user.devices.map(d => ({
+                            deviceId: d.deviceId,
+                            deviceName: d.deviceName,
+                            deviceType: d.deviceType,
+                            lastActive: d.lastActive
+                        }))
+                    });
+                }
+                throw error;
+            }
         }
 
-        console.log('Password verified, resetting failed attempts');
-
-        // Reset failed login attempts on successful login
-        user.failedLoginAttempts = 0;
-        user.accountLocked = false;
-        user.lockUntil = undefined;
-        await user.save();
-
-        const token = generateToken(user._id);
-
-        console.log('Login successful for user:', email);
+        // Generate JWT token
+        const token = jwt.sign(
+            {
+                id: user._id,
+                userId: user._id,
+                email: user.email,
+                role: user.role,
+                deviceId: deviceId
+            },
+            process.env.JWT_SECRET,
+            { expiresIn: '7d' }
+        );
 
         res.json({
             success: true,
@@ -114,63 +83,134 @@ exports.login = async (req, res) => {
                 id: user._id,
                 name: user.name,
                 email: user.email,
+                role: user.role,
                 phone: user.phone,
-                role: user.role
+                emailVerified: user.emailVerified,
+                phoneVerified: user.phoneVerified,
+                devices: user.role === 'student' ? user.devices : undefined
             }
         });
     } catch (error) {
         console.error('Login error:', error);
-        res.status(500).json({ message: error.message });
+        res.status(500).json({
+            success: false,
+            message: 'Server error during login',
+            error: error.message
+        });
     }
 };
 
-exports.getMe = async (req, res) => {
+// Get user devices
+exports.getDevices = async (req, res) => {
     try {
-        const user = await User.findById(req.user.id).select('-password');
-        
+        const user = await User.findById(req.user.userId);
+
         if (!user) {
-            return res.status(404).json({ message: 'User not found' });
+            return res.status(404).json({
+                success: false,
+                message: 'User not found'
+            });
         }
 
         res.json({
             success: true,
-            user: {
-                id: user._id,
-                name: user.name,
-                email: user.email,
-                phone: user.phone,
-                role: user.role
-            }
+            devices: user.devices.map(d => ({
+                deviceId: d.deviceId,
+                deviceName: d.deviceName,
+                deviceType: d.deviceType,
+                lastActive: d.lastActive,
+                isCurrent: d.deviceId === req.user.deviceId
+            })),
+            maxDevices: user.maxDevices,
+            currentDeviceId: req.user.deviceId
         });
     } catch (error) {
-        console.error('Get me error:', error);
-        res.status(500).json({ message: error.message });
+        console.error('Get devices error:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Server error'
+        });
     }
 };
 
-exports.updateProfile = async (req, res) => {
+// Remove device
+exports.removeDevice = async (req, res) => {
     try {
-        const { name, phone, profilePicture } = req.body;
+        const { deviceId } = req.params;
+        const user = await User.findById(req.user.userId);
 
-        const user = await User.findByIdAndUpdate(
-            req.user.id,
-            { name, phone, profilePicture },
-            { new: true, runValidators: true }
-        ).select('-password');
+        if (!user) {
+            return res.status(404).json({
+                success: false,
+                message: 'User not found'
+            });
+        }
+
+        // Don't allow removing current device
+        if (deviceId === req.user.deviceId) {
+            return res.status(400).json({
+                success: false,
+                message: 'Cannot remove current device. Please logout instead.'
+            });
+        }
+
+        // Check if device exists
+        const deviceExists = user.devices.some(d => d.deviceId === deviceId);
+        if (!deviceExists) {
+            return res.status(404).json({
+                success: false,
+                message: 'Device not found'
+            });
+        }
+
+        await user.removeDevice(deviceId);
 
         res.json({
             success: true,
-            user: {
-                id: user._id,
-                name: user.name,
-                email: user.email,
-                phone: user.phone,
-                role: user.role,
-                profilePicture: user.profilePicture
-            }
+            message: 'Device removed successfully',
+            devices: user.devices.map(d => ({
+                deviceId: d.deviceId,
+                deviceName: d.deviceName,
+                deviceType: d.deviceType,
+                lastActive: d.lastActive,
+                isCurrent: d.deviceId === req.user.deviceId
+            }))
         });
     } catch (error) {
-        console.error('Update profile error:', error);
-        res.status(500).json({ message: error.message });
+        console.error('Remove device error:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Server error'
+        });
+    }
+};
+
+// Logout (remove current device)
+exports.logout = async (req, res) => {
+    try {
+        const user = await User.findById(req.user.userId);
+
+        if (!user) {
+            return res.status(404).json({
+                success: false,
+                message: 'User not found'
+            });
+        }
+
+        // Remove current device if student
+        if (user.role === 'student' && req.user.deviceId) {
+            await user.removeDevice(req.user.deviceId);
+        }
+
+        res.json({
+            success: true,
+            message: 'Logged out successfully'
+        });
+    } catch (error) {
+        console.error('Logout error:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Server error'
+        });
     }
 };
