@@ -21,6 +21,7 @@ app.use('/api/users', require('./src/routes/users'));
 app.use('/api/notifications', require('./src/routes/notifications'));
 app.use('/api/otp', require('./src/routes/otp'));
 app.use('/api/contact', require('./src/routes/contact'));
+app.use('/api/blogs', require('./src/routes/blogs'));
 
 app.get('/', (req, res) => {
     res.json({

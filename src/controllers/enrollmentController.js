@@ -72,7 +72,7 @@ exports.updateProgress = async (req, res) => {
             // Send completion notification to student
             try {
                 const student = await User.findById(req.user.id);
-                
+
                 await sendNotification(req.user.id, 'course_completed', {
                     courseTitle: enrollment.course.title,
                     courseId: enrollment.course._id
@@ -84,7 +84,7 @@ exports.updateProgress = async (req, res) => {
                     courseId: enrollment.course._id,
                     studentName: student.name
                 });
-                
+
                 console.log('✅ Course completion notifications sent');
             } catch (notifError) {
                 console.error('Error sending completion notification:', notifError);
@@ -102,10 +102,187 @@ exports.updateProgress = async (req, res) => {
     }
 };
 
+exports.markLessonComplete = async (req, res) => {
+    try {
+        const { lessonId, moduleId, type } = req.body;
+
+        const enrollment = await Enrollment.findOne({
+            student: req.user.id,
+            course: req.params.courseId
+        }).populate('course');
+
+        if (!enrollment) {
+            return res.status(404).json({ message: 'Enrollment not found' });
+        }
+
+        // Check if lesson already completed
+        if (!enrollment.isLessonCompleted(lessonId)) {
+            enrollment.completedLessons.push({
+                lessonId,
+                moduleId,
+                type,
+                completedAt: new Date()
+            });
+
+            // Calculate total lessons in course
+            const totalLessons = enrollment.course.modules.reduce(
+                (total, module) => total + module.lessons.length,
+                0
+            );
+
+            // Update progress
+            enrollment.calculateProgress(totalLessons);
+            enrollment.lastAccessedAt = new Date();
+
+            // Check if course completed
+            if (enrollment.progress === 100 && enrollment.status !== 'completed') {
+                enrollment.status = 'completed';
+                enrollment.completedAt = new Date();
+
+                // Send completion notifications
+                try {
+                    const student = await User.findById(req.user.id);
+
+                    await sendNotification(req.user.id, 'course_completed', {
+                        courseTitle: enrollment.course.title,
+                        courseId: enrollment.course._id
+                    });
+
+                    await sendNotification(enrollment.course.tutor, 'student_completed_course', {
+                        courseTitle: enrollment.course.title,
+                        courseId: enrollment.course._id,
+                        studentName: student.name
+                    });
+
+                    console.log('✅ Course completion notifications sent');
+                } catch (notifError) {
+                    console.error('Error sending completion notification:', notifError);
+                }
+            }
+
+            await enrollment.save();
+        }
+
+        res.json({
+            success: true,
+            enrollment
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
 exports.submitQuiz = async (req, res) => {
     try {
-        const { quizId, score, totalQuestions } = req.body;
+        const { lessonId, moduleId, answers } = req.body;
 
+        const enrollment = await Enrollment.findOne({
+            student: req.user.id,
+            course: req.params.courseId
+        }).populate('course');
+
+        if (!enrollment) {
+            return res.status(404).json({ message: 'Enrollment not found' });
+        }
+
+        // Find the quiz lesson
+        const course = enrollment.course;
+        const module = course.modules.id(moduleId);
+        const lesson = module.lessons.id(lessonId);
+
+        if (!lesson || lesson.type !== 'quiz') {
+            return res.status(404).json({ message: 'Quiz not found' });
+        }
+
+        // Calculate score
+        let score = 0;
+        let totalPoints = 0;
+        const processedAnswers = [];
+
+        lesson.quizQuestions.forEach((question, index) => {
+            totalPoints += question.points;
+            const studentAnswer = answers[index];
+
+            let isCorrect = false;
+
+            if (question.type === 'multiple-choice' || question.type === 'true-false') {
+                const correctOption = question.options.find(opt => opt.isCorrect);
+                isCorrect = studentAnswer === correctOption?.text;
+            } else if (question.type === 'short-answer') {
+                isCorrect = studentAnswer?.toLowerCase().trim() === question.correctAnswer?.toLowerCase().trim();
+            }
+
+            if (isCorrect) {
+                score += question.points;
+            }
+
+            processedAnswers.push({
+                questionId: question._id,
+                selectedAnswer: studentAnswer,
+                isCorrect
+            });
+        });
+
+        const percentage = Math.round((score / totalPoints) * 100);
+        const passed = percentage >= lesson.passingScore;
+
+        // Get attempt number
+        const previousAttempts = enrollment.getQuizAttempts(lessonId);
+        const attemptNumber = previousAttempts.length + 1;
+
+        // Add quiz attempt
+        enrollment.quizAttempts.push({
+            lessonId,
+            moduleId,
+            answers: processedAnswers,
+            score,
+            totalPoints,
+            percentage,
+            passed,
+            attemptNumber
+        });
+
+        // Mark lesson as complete if passed and not already completed
+        if (passed && !enrollment.isLessonCompleted(lessonId)) {
+            enrollment.completedLessons.push({
+                lessonId,
+                moduleId,
+                type: 'quiz',
+                quizPassed: true,
+                quizScore: percentage,
+                completedAt: new Date()
+            });
+
+            // Calculate progress
+            const totalLessons = course.modules.reduce(
+                (total, mod) => total + mod.lessons.length,
+                0
+            );
+            enrollment.calculateProgress(totalLessons);
+        }
+
+        enrollment.lastAccessedAt = new Date();
+        await enrollment.save();
+
+        res.json({
+            success: true,
+            quiz: {
+                score,
+                totalPoints,
+                percentage,
+                passed,
+                attemptNumber,
+                passingScore: lesson.passingScore
+            },
+            enrollment
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+exports.getQuizAttempts = async (req, res) => {
+    try {
         const enrollment = await Enrollment.findOne({
             student: req.user.id,
             course: req.params.courseId
@@ -115,29 +292,12 @@ exports.submitQuiz = async (req, res) => {
             return res.status(404).json({ message: 'Enrollment not found' });
         }
 
-        const existingQuiz = enrollment.quizScores.find(
-            quiz => quiz.quizId === quizId
-        );
-
-        if (existingQuiz) {
-            existingQuiz.score = score;
-            existingQuiz.attempts += 1;
-            existingQuiz.completedAt = new Date();
-        } else {
-            enrollment.quizScores.push({
-                quizId,
-                score,
-                totalQuestions,
-                attempts: 1,
-                completedAt: new Date()
-            });
-        }
-
-        await enrollment.save();
+        const attempts = enrollment.getQuizAttempts(req.params.lessonId);
 
         res.json({
             success: true,
-            enrollment
+            attempts,
+            bestScore: enrollment.getBestQuizScore(req.params.lessonId)
         });
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -164,6 +324,26 @@ exports.getCourseEnrollments = async (req, res) => {
             success: true,
             count: enrollments.length,
             enrollments
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+exports.getResourceDownloads = async (req, res) => {
+    try {
+        const enrollment = await Enrollment.findOne({
+            student: req.user.id,
+            course: req.params.courseId
+        });
+
+        if (!enrollment) {
+            return res.status(404).json({ message: 'Enrollment not found' });
+        }
+
+        res.json({
+            success: true,
+            downloads: enrollment.resourceDownloads
         });
     } catch (error) {
         res.status(500).json({ message: error.message });
