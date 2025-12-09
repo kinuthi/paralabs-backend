@@ -2,16 +2,17 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const connectDB = require('./src/config/db');
+const { WebSocketServer } = require('ws');
+const { v4: uuidv4 } = require('uuid');
+const http = require('http');
 
 const app = express();
-
 connectDB();
 
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// API Routes
 app.use('/api/auth', require('./src/routes/auth'));
 app.use('/api/courses', require('./src/routes/courses'));
 app.use('/api/payments', require('./src/routes/payments'));
@@ -42,7 +43,7 @@ app.get('/', (req, res) => {
             'OTP Verification',
             'Contact Forms',
             'Blog Management',
-            'Live Video Sessions' // NEW
+            'Live Video Sessions'
         ]
     });
 });
@@ -51,10 +52,68 @@ app.get('/api/health', (req, res) => {
     res.json({ status: 'OK', timestamp: new Date() });
 });
 
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 3010;
 
-app.listen(PORT, () => {
+const server = http.createServer(app);
+
+const wss = new WebSocketServer({ server, path: '/webrtc' });
+const rooms = {};
+
+wss.on('connection', (ws) => {
+    let currentRoomId = null;
+    let currentPeerId = uuidv4();
+
+    ws.on('message', (message) => {
+        try {
+            const data = JSON.parse(message);
+            switch (data.type) {
+                case 'join-room':
+                    currentRoomId = data.roomId;
+                    if (!rooms[currentRoomId]) rooms[currentRoomId] = {};
+                    rooms[currentRoomId][currentPeerId] = ws;
+
+                    Object.entries(rooms[currentRoomId]).forEach(([peerId, peerWs]) => {
+                        if (peerId !== currentPeerId) {
+                            peerWs.send(JSON.stringify({
+                                type: 'new-peer',
+                                peerId: currentPeerId
+                            }));
+                        }
+                    });
+
+                    const existingPeers = Object.keys(rooms[currentRoomId]).filter(id => id !== currentPeerId);
+                    ws.send(JSON.stringify({
+                        type: 'existing-peers',
+                        peers: existingPeers
+                    }));
+                    break;
+
+                case 'offer':
+                case 'answer':
+                case 'ice-candidate':
+                    const targetWs = rooms[currentRoomId][data.target];
+                    if (targetWs) targetWs.send(JSON.stringify({ ...data, from: currentPeerId }));
+                    break;
+            }
+        } catch (err) { }
+    });
+
+    ws.on('close', () => {
+        if (currentRoomId && rooms[currentRoomId]) {
+            delete rooms[currentRoomId][currentPeerId];
+            Object.values(rooms[currentRoomId]).forEach(peerWs => {
+                peerWs.send(JSON.stringify({
+                    type: 'peer-left',
+                    peerId: currentPeerId
+                }));
+            });
+        }
+    });
+});
+
+server.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
     console.log(`API available at http://localhost:${PORT}/api`);
     console.log(`✅ Live Sessions API: http://localhost:${PORT}/api/live-sessions`);
+    console.log(`✅ WebRTC signaling server running at ws://localhost:${PORT}/webrtc`);
 });
