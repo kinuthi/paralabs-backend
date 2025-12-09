@@ -222,6 +222,114 @@ router.put('/:id/toggle-active', auth, isAdmin, async (req, res) => {
   }
 });
 
+// ============================================
+// DEVICE MANAGEMENT ROUTES
+// ============================================
+
+// Get user devices (User or Admin)
+router.get('/:id/devices', auth, async (req, res) => {
+  try {
+    // Allow users to view their own devices, admin can view any
+    if (req.user.role !== 'admin' && req.user.userId !== req.params.id) {
+      return res.status(403).json({ message: 'Not authorized' });
+    }
+
+    const user = await User.findById(req.params.id);
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
+    res.json({
+      success: true,
+      devices: user.devices.map(d => ({
+        deviceId: d.deviceId,
+        deviceName: d.deviceName,
+        deviceType: d.deviceType,
+        lastActive: d.lastActive,
+        isCurrent: d.deviceId === req.user.deviceId
+      })),
+      maxDevices: user.maxDevices,
+      currentDeviceId: req.user.deviceId
+    });
+  } catch (error) {
+    console.error('Get devices error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error'
+    });
+  }
+});
+
+// Remove device (User or Admin)
+router.delete('/:id/devices/:deviceId', auth, async (req, res) => {
+  try {
+    const { id, deviceId } = req.params;
+
+    // Allow users to manage their own devices, admin can manage any
+    if (req.user.role !== 'admin' && req.user.userId !== id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Not authorized'
+      });
+    }
+
+    const user = await User.findById(id);
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
+    // Don't allow removing current device (unless admin removing someone else's device)
+    if (deviceId === req.user.deviceId && req.user.userId === id) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot remove current device. Please logout instead.'
+      });
+    }
+
+    // Check if device exists
+    const deviceExists = user.devices.some(d => d.deviceId === deviceId);
+    if (!deviceExists) {
+      return res.status(404).json({
+        success: false,
+        message: 'Device not found'
+      });
+    }
+
+    await user.removeDevice(deviceId);
+
+    res.json({
+      success: true,
+      message: 'Device removed successfully',
+      devices: user.devices.map(d => ({
+        deviceId: d.deviceId,
+        deviceName: d.deviceName,
+        deviceType: d.deviceType,
+        lastActive: d.lastActive,
+        isCurrent: d.deviceId === req.user.deviceId
+      }))
+    });
+  } catch (error) {
+    console.error('Remove device error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// ============================================
+// STATISTICS ROUTES
+// ============================================
+
 // Get user statistics (Admin only)
 router.get('/stats/overview', auth, isAdmin, async (req, res) => {
   try {

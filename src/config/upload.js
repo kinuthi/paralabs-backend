@@ -87,6 +87,36 @@ const resourceFilter = (req, file, cb) => {
   }
 };
 
+// File filter for session recordings (video and audio only)
+const recordingFilter = (req, file, cb) => {
+  const allowedMimes = [
+    // Video
+    'video/mp4',
+    'video/mpeg',
+    'video/quicktime',
+    'video/x-msvideo',
+    'video/webm',
+    'video/x-matroska',
+    'video/x-flv',
+    // Audio
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/wav',
+    'audio/ogg',
+    'audio/webm',
+    'audio/mp4',
+    'audio/x-m4a',
+    'audio/aac'
+  ];
+
+  if (allowedMimes.includes(file.mimetype)) {
+    cb(null, true);
+  } else {
+    console.warn(`⚠️ Rejected recording file type: ${file.mimetype} (${file.originalname})`);
+    cb(new Error(`File type "${file.mimetype}" is not supported for recordings. Supported types: MP4, WebM, MOV, AVI, MKV, MP3, WAV, OGG, M4A`), false);
+  }
+};
+
 // Multer upload configuration for DigitalOcean Spaces (Images only - for cover images)
 const upload = multer({
   storage: multerS3({
@@ -127,6 +157,26 @@ const uploadResource = multer({
   }
 });
 
+// Multer upload configuration for session recordings (video/audio files)
+const uploadRecording = multer({
+  storage: multerS3({
+    s3: s3Client,
+    bucket: process.env.DO_SPACES_BUCKET,
+    acl: 'public-read',
+    contentType: multerS3.AUTO_CONTENT_TYPE,
+    key: function (req, file, cb) {
+      const folder = 'recordings';
+      const sanitizedName = file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_');
+      const fileName = `${folder}/${uuidv4()}-${sanitizedName}`;
+      cb(null, fileName);
+    }
+  }),
+  fileFilter: recordingFilter,
+  limits: {
+    fileSize: 500 * 1024 * 1024 // 500MB limit for recordings
+  }
+});
+
 // Helper function to delete file from Spaces
 const deleteFromSpaces = async (fileUrl) => {
   try {
@@ -150,7 +200,7 @@ const deleteFromSpaces = async (fileUrl) => {
       key = urlParts[1];
     }
     // Format 3: Just the key
-    else if (fileUrl.startsWith('courses/') || fileUrl.startsWith('resources/')) {
+    else if (fileUrl.startsWith('courses/') || fileUrl.startsWith('resources/') || fileUrl.startsWith('recordings/')) {
       key = fileUrl;
     }
     else {
@@ -203,10 +253,14 @@ const getMimeType = (filename) => {
     // Audio
     '.mp3': 'audio/mpeg',
     '.wav': 'audio/wav',
+    '.ogg': 'audio/ogg',
+    '.m4a': 'audio/x-m4a',
     // Video
     '.mp4': 'video/mp4',
     '.mov': 'video/quicktime',
     '.avi': 'video/x-msvideo',
+    '.webm': 'video/webm',
+    '.mkv': 'video/x-matroska',
   };
 
   return mimeTypes[ext] || 'application/octet-stream';
@@ -215,6 +269,7 @@ const getMimeType = (filename) => {
 module.exports = {
   upload,
   uploadResource,
+  uploadRecording,
   deleteFromSpaces,
   getMimeType,
   s3Client

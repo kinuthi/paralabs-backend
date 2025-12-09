@@ -9,6 +9,7 @@ const notificationSchema = new mongoose.Schema({
   type: {
     type: String,
     enum: [
+      // Existing notification types
       'enrollment',
       'course_approved',
       'course_rejected',
@@ -20,7 +21,19 @@ const notificationSchema = new mongoose.Schema({
       'new_review',
       'role_changed',
       'contact_message',
-      'system'
+      'system',
+
+      // Live session notification types
+      'live_session_scheduled',
+      'live_session_updated',
+      'session_join_request',
+      'session_request_approved',
+      'session_request_rejected',
+      'added_to_session',
+      'removed_from_session',
+      'session_started',
+      'session_ended',
+      'session_cancelled'
     ],
     required: true
   },
@@ -36,6 +49,14 @@ const notificationSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.Mixed,
     default: {}
   },
+  // Add relatedId and relatedModel for better notification tracking
+  relatedId: {
+    type: mongoose.Schema.Types.ObjectId
+  },
+  relatedModel: {
+    type: String,
+    enum: ['Course', 'Enrollment', 'Payment', 'Review', 'LiveSession', 'User', null]
+  },
   read: {
     type: Boolean,
     default: false
@@ -49,5 +70,7 @@ const notificationSchema = new mongoose.Schema({
 
 // Index for faster queries
 notificationSchema.index({ user: 1, read: 1, createdAt: -1 });
+notificationSchema.index({ user: 1, type: 1 });
+notificationSchema.index({ relatedId: 1, relatedModel: 1 });
 
 module.exports = mongoose.model('Notification', notificationSchema);
