@@ -9,6 +9,7 @@ const rawBodyMiddleware = express.raw({ type: 'application/json' });
 router.post('/webhook', rawBodyMiddleware, paymentController.mypaydWebhook);
 
 // Specific routes FIRST (before parameterized routes)
+router.post('/mpesa/initiate', auth, paymentController.initiatePayment);
 router.post('/initiate', auth, paymentController.initiatePayment);
 router.post('/card', auth, paymentController.initiateCardPayment);
 router.get('/verify/:reference', auth, paymentController.verifyPayment);
