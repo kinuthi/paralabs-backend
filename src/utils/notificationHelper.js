@@ -258,8 +258,8 @@ const notificationMessages = {
   },
   payment_success: {
     title: 'Payment Successful',
-    message: (data) => `Your payment of KES ${data.amount} for "${data.courseTitle}" was successful`,
-    emailSubject: (data) => `Payment Confirmed - ${data.courseTitle}`,
+    message: (data) => `Your payment of KES ${data.amount?.toLocaleString() || data.amount} for "${data.courseTitle}" was successful`,
+    emailSubject: (data) => `Payment Receipt - ${data.courseTitle}`,
     emailTemplate: (data, userName) => `
       <!DOCTYPE html>
       <html>
@@ -269,8 +269,15 @@ const notificationMessages = {
           .container { max-width: 600px; margin: 0 auto; padding: 20px; }
           .header { background: linear-gradient(135deg, #2E7D32 0%, #66BB6A 100%); color: white; padding: 30px; text-align: center; border-radius: 10px 10px 0 0; }
           .content { background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px; }
-          .receipt-box { background: white; border: 2px solid #2E7D32; padding: 20px; margin: 20px 0; border-radius: 8px; }
+          .receipt-box { background: white; border: 2px solid #2E7D32; padding: 25px; margin: 20px 0; border-radius: 8px; }
+          .receipt-row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #eee; }
+          .receipt-row:last-child { border-bottom: none; }
+          .receipt-label { font-weight: 500; color: #666; }
+          .receipt-value { font-weight: bold; color: #333; }
+          .total-row { background: #E8F5E9; padding: 15px; margin-top: 15px; border-radius: 5px; font-size: 18px; }
+          .success-badge { background: #4CAF50; color: white; padding: 5px 15px; border-radius: 20px; display: inline-block; margin: 15px 0; }
           .button { display: inline-block; padding: 12px 30px; background: #2E7D32; color: white; text-decoration: none; border-radius: 5px; margin: 20px 0; }
+          .info-box { background: #E3F2FD; border-left: 4px solid #2196F3; padding: 15px; margin: 20px 0; border-radius: 4px; }
           .footer { text-align: center; padding: 20px; color: #666; font-size: 12px; }
         </style>
       </head>
@@ -278,19 +285,149 @@ const notificationMessages = {
         <div class="container">
           <div class="header">
             <h1>✅ Payment Successful</h1>
+            <p style="margin: 10px 0 0 0; font-size: 16px;">Thank you for your payment</p>
           </div>
           <div class="content">
             <h2>Hello ${userName},</h2>
-            <p>Your payment has been processed successfully!</p>
+            <p>Your payment has been processed successfully! You are now enrolled in the course.</p>
+            
+            <div class="success-badge">✓ Payment Confirmed</div>
+            
             <div class="receipt-box">
-              <h3 style="margin-top: 0;">Payment Receipt</h3>
-              <p><strong>Course:</strong> ${data.courseTitle}</p>
-              <p><strong>Amount:</strong> KES ${data.amount}</p>
-              <p><strong>Date:</strong> ${new Date().toLocaleDateString()}</p>
+              <h3 style="margin-top: 0; color: #2E7D32;">Payment Receipt</h3>
+              
+              <div class="receipt-row">
+                <span class="receipt-label">Course:</span>
+                <span class="receipt-value">${data.courseTitle}</span>
+              </div>
+              
+              <div class="receipt-row">
+                <span class="receipt-label">Transaction ID:</span>
+                <span class="receipt-value">${data.transactionReference || data.reference || 'N/A'}</span>
+              </div>
+              
+              <div class="receipt-row">
+                <span class="receipt-label">Payment Method:</span>
+                <span class="receipt-value">${data.paymentMethod === 'mpesa' ? 'M-Pesa' : data.paymentMethod === 'card' ? 'Card Payment' : 'Payment Gateway'}</span>
+              </div>
+              
+              <div class="receipt-row">
+                <span class="receipt-label">Date:</span>
+                <span class="receipt-value">${new Date().toLocaleDateString('en-KE', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    })}</span>
+              </div>
+              
+              <div class="receipt-row">
+                <span class="receipt-label">Status:</span>
+                <span class="receipt-value" style="color: #4CAF50;">Completed</span>
+              </div>
+              
+              <div class="total-row">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span style="font-weight: 600;">Total Amount Paid:</span>
+                  <span style="font-weight: bold; color: #2E7D32;">KES ${data.amount?.toLocaleString() || data.amount}</span>
+                </div>
+              </div>
             </div>
-            <p>You can now access all course materials and start learning immediately.</p>
-            <a href="${process.env.FRONTEND_URL || 'http://localhost:3000'}/courses/${data.courseId}" class="button">Start Learning</a>
-            <p>Best regards,<br>Cleaning School Kenya Team</p>
+            
+            <div class="info-box">
+              <strong>📚 What's Next?</strong>
+              <p style="margin: 10px 0 0 0;">
+                You now have full access to all course materials, lessons, and resources. 
+                Start learning immediately and track your progress as you go!
+              </p>
+            </div>
+            
+            <div style="text-align: center;">
+              <a href="${process.env.FRONTEND_URL || 'http://localhost:3000'}/courses/${data.courseId}" class="button">Start Learning Now</a>
+            </div>
+            
+            <p style="margin-top: 30px; padding-top: 20px; border-top: 1px solid #eee; color: #666; font-size: 14px;">
+              <strong>Need help?</strong> If you have any questions about your payment or course access, 
+              please contact our support team at support@cleaningschool.co.ke
+            </p>
+            
+            <p style="margin-top: 20px;">Best regards,<br><strong>Cleaning School Kenya Team</strong></p>
+          </div>
+          <div class="footer">
+            <p>&copy; 2025 Cleaning School Kenya. All rights reserved.</p>
+            <p style="margin-top: 10px;">This is an automated receipt. Please keep it for your records.</p>
+          </div>
+        </div>
+      </body>
+      </html>
+    `
+  },
+  payment_failed: {
+    title: 'Payment Failed',
+    message: (data) => `Your payment of KES ${data.amount?.toLocaleString() || data.amount} for "${data.courseTitle}" failed. Please try again.`,
+    emailSubject: (data) => `Payment Failed - ${data.courseTitle}`,
+    emailTemplate: (data, userName) => `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+          .header { background: linear-gradient(135deg, #D32F2F 0%, #F44336 100%); color: white; padding: 30px; text-align: center; border-radius: 10px 10px 0 0; }
+          .content { background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px; }
+          .error-box { background: #FFEBEE; border-left: 4px solid #F44336; padding: 20px; margin: 20px 0; border-radius: 4px; }
+          .info-box { background: #E3F2FD; border-left: 4px solid #2196F3; padding: 15px; margin: 20px 0; border-radius: 4px; }
+          .button { display: inline-block; padding: 12px 30px; background: #D32F2F; color: white; text-decoration: none; border-radius: 5px; margin: 20px 0; }
+          .footer { text-align: center; padding: 20px; color: #666; font-size: 12px; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>❌ Payment Failed</h1>
+          </div>
+          <div class="content">
+            <h2>Hello ${userName},</h2>
+            <p>We were unable to process your payment for the following course:</p>
+            
+            <div class="error-box">
+              <h3 style="margin-top: 0; color: #D32F2F;">Payment Details</h3>
+              <p><strong>Course:</strong> ${data.courseTitle}</p>
+              <p><strong>Amount:</strong> KES ${data.amount?.toLocaleString() || data.amount}</p>
+              <p><strong>Transaction ID:</strong> ${data.transactionReference || data.reference || 'N/A'}</p>
+              ${data.reason ? `<p><strong>Reason:</strong> ${data.reason}</p>` : ''}
+            </div>
+            
+            <div class="info-box">
+              <strong>💡 Common Reasons for Payment Failure:</strong>
+              <ul style="margin: 10px 0; padding-left: 20px;">
+                <li>Insufficient funds in your account</li>
+                <li>Incorrect payment details entered</li>
+                <li>Transaction timeout or cancelled</li>
+                <li>Network connectivity issues</li>
+                <li>Payment method declined</li>
+              </ul>
+            </div>
+            
+            <p><strong>What can you do?</strong></p>
+            <ul style="padding-left: 20px;">
+              <li>Verify your payment details and account balance</li>
+              <li>Try a different payment method</li>
+              <li>Contact your bank or M-Pesa if the issue persists</li>
+              <li>Reach out to our support team for assistance</li>
+            </ul>
+            
+            <div style="text-align: center;">
+              <a href="${process.env.FRONTEND_URL || 'http://localhost:3000'}/courses/${data.courseId}" class="button">Try Again</a>
+            </div>
+            
+            <p style="margin-top: 30px; padding-top: 20px; border-top: 1px solid #eee; color: #666; font-size: 14px;">
+              <strong>Need help?</strong> Contact our support team at support@cleaningschool.co.ke 
+              or call us at +254 XXX XXX XXX
+            </p>
+            
+            <p style="margin-top: 20px;">Best regards,<br><strong>Cleaning School Kenya Team</strong></p>
           </div>
           <div class="footer">
             <p>&copy; 2025 Cleaning School Kenya. All rights reserved.</p>
@@ -364,7 +501,7 @@ const notificationMessages = {
 const sendEmail = async (email, subject, htmlContent) => {
   try {
     const brevoApiKey = process.env.BREVO_API_KEY;
-    
+
     if (!brevoApiKey) {
       console.error('BREVO_API_KEY not configured');
       return { success: false, error: 'Email service not configured' };
@@ -400,7 +537,7 @@ const sendEmail = async (email, subject, htmlContent) => {
 exports.sendNotification = async (userId, type, data = {}) => {
   try {
     const config = notificationMessages[type];
-    
+
     if (!config) {
       console.error(`Unknown notification type: ${type}`);
       return;
@@ -444,7 +581,7 @@ exports.sendNotification = async (userId, type, data = {}) => {
 exports.sendBulkNotifications = async (userIds, type, data = {}) => {
   try {
     const config = notificationMessages[type];
-    
+
     if (!config) {
       console.error(`Unknown notification type: ${type}`);
       return;

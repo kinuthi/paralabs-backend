@@ -2,6 +2,7 @@ const Payment = require('../models/Payment');
 const Enrollment = require('../models/Enrollment');
 const Course = require('../models/Course');
 const axios = require('axios');
+const { sendNotification } = require('../utils/notificationHelper');
 
 // MyPayD Configuration
 const MYPAYD_BASE_URL = 'https://api.mypayd.app/api/v2/payments';
@@ -108,7 +109,7 @@ exports.initiatePayment = async (req, res) => {
             transactionId,
             mypaydReference: response.data.transaction_reference || response.data.ref_id,
             phoneNumber: formattedPhone,
-            createdBy: req.user.userId || requser.id,
+            createdBy: req.user.userId || req.user.id,
             status: 'pending',
             metadata: {
                 checkoutRequestId: response.data.checkout_request_id,
@@ -127,7 +128,8 @@ exports.initiatePayment = async (req, res) => {
                 status: payment.status,
                 reference: payment.mypaydReference,
                 createdAt: payment.createdAt
-            }
+            },
+            transactionReference: payment.transactionId
         });
 
     } catch (error) {
@@ -215,7 +217,7 @@ exports.initiateCardPayment = async (req, res) => {
             status: 'pending',
             paymentLink: response.data.payment_url || response.data.checkout_url,
             metadata: response.data,
-            createdBy: req.user.userId || requser.id,
+            createdBy: req.user.userId || req.user.id,
         });
 
         return res.status(200).json({
@@ -229,7 +231,8 @@ exports.initiateCardPayment = async (req, res) => {
                 paymentLink: payment.paymentLink,
                 reference: payment.mypaydReference,
                 createdAt: payment.createdAt
-            }
+            },
+            transactionReference: payment.transactionId
         });
 
     } catch (error) {
@@ -265,13 +268,13 @@ exports.mypaydWebhook = async (req, res) => {
 
         console.log("🔍 Looking for payment with reference:", reference);
 
-        // Find the payment
+        // Find the payment and populate course
         const payment = await Payment.findOne({
             $or: [
                 { mypaydReference: reference },
                 { transactionId: reference }
             ]
-        });
+        }).populate('course', 'title');
 
         if (!payment) {
             console.log("❌ Payment not found for reference:", reference);
@@ -318,29 +321,63 @@ exports.mypaydWebhook = async (req, res) => {
 
             console.log(`✅ Payment ${payment._id} updated to ${newStatus}`);
 
-            // Auto-enroll on completion
+            // Handle payment completion
             if (newStatus === "completed") {
                 console.log("🎓 Attempting to enroll student...");
 
                 const exists = await Enrollment.findOne({
                     student: payment.student,
-                    course: payment.course
+                    course: payment.course._id
                 });
 
                 if (!exists) {
                     await Enrollment.create({
                         student: payment.student,
-                        course: payment.course,
+                        course: payment.course._id,
                         enrolledAt: new Date()
                     });
 
-                    await Course.findByIdAndUpdate(payment.course, {
+                    await Course.findByIdAndUpdate(payment.course._id, {
                         $inc: { totalEnrollments: 1 }
                     });
 
                     console.log("✅ Student enrolled successfully");
                 } else {
                     console.log("ℹ️ Student already enrolled");
+                }
+
+                // Send success notification
+                try {
+                    await sendNotification(payment.student, 'payment_success', {
+                        courseTitle: payment.course.title,
+                        courseId: payment.course._id.toString(),
+                        amount: payment.amount,
+                        transactionReference: payment.transactionId,
+                        reference: payment.mypaydReference,
+                        paymentMethod: payment.paymentMethod
+                    });
+                    console.log("✅ Payment success notification sent");
+                } catch (notifError) {
+                    console.error("❌ Error sending success notification:", notifError);
+                }
+            }
+
+            // Handle payment failure
+            if (newStatus === "failed") {
+                console.log("❌ Payment failed, sending notification...");
+
+                try {
+                    await sendNotification(payment.student, 'payment_failed', {
+                        courseTitle: payment.course.title,
+                        courseId: payment.course._id.toString(),
+                        amount: payment.amount,
+                        transactionReference: payment.transactionId,
+                        reference: payment.mypaydReference,
+                        reason: payload.result_desc || payload.message || 'Payment processing failed'
+                    });
+                    console.log("✅ Payment failure notification sent");
+                } catch (notifError) {
+                    console.error("❌ Error sending failure notification:", notifError);
                 }
             }
         } else {
@@ -602,7 +639,7 @@ exports.refundPayment = async (req, res) => {
         const { id } = req.params;
         const { reason } = req.body;
 
-        const payment = await Payment.findById(id);
+        const payment = await Payment.findById(id).populate('course', 'title');
         if (!payment) {
             return res.status(404).json({
                 success: false,
@@ -622,17 +659,18 @@ exports.refundPayment = async (req, res) => {
         payment.metadata = {
             ...payment.metadata,
             refundReason: reason || 'Course enrollment refund',
-            refundedAt: new Date()
+            refundedAt: new Date(),
+            refundedBy: req.user.id
         };
         await payment.save();
 
         // Remove enrollment
         await Enrollment.findOneAndDelete({
             student: payment.student,
-            course: payment.course
+            course: payment.course._id
         });
 
-        await Course.findByIdAndUpdate(payment.course, {
+        await Course.findByIdAndUpdate(payment.course._id, {
             $inc: { totalEnrollments: -1 }
         });
 
@@ -797,7 +835,7 @@ exports.simulateWebhook = async (req, res) => {
             });
         }
 
-        const payment = await Payment.findById(paymentId);
+        const payment = await Payment.findById(paymentId).populate('course', 'title');
         if (!payment) {
             return res.status(404).json({
                 success: false,
@@ -805,6 +843,7 @@ exports.simulateWebhook = async (req, res) => {
             });
         }
 
+        const oldStatus = payment.status;
         payment.status = status;
         payment.updatedAt = new Date();
         await payment.save();
@@ -812,19 +851,51 @@ exports.simulateWebhook = async (req, res) => {
         if (status === 'completed') {
             const existingEnrollment = await Enrollment.findOne({
                 student: payment.student,
-                course: payment.course
+                course: payment.course._id
             });
 
             if (!existingEnrollment) {
                 await Enrollment.create({
                     student: payment.student,
-                    course: payment.course,
+                    course: payment.course._id,
                     enrolledAt: new Date()
                 });
 
-                await Course.findByIdAndUpdate(payment.course, {
+                await Course.findByIdAndUpdate(payment.course._id, {
                     $inc: { totalEnrollments: 1 }
                 });
+            }
+
+            // Send success notification
+            try {
+                await sendNotification(payment.student, 'payment_success', {
+                    courseTitle: payment.course.title,
+                    courseId: payment.course._id.toString(),
+                    amount: payment.amount,
+                    transactionReference: payment.transactionId,
+                    reference: payment.mypaydReference,
+                    paymentMethod: payment.paymentMethod
+                });
+                console.log("✅ Payment success notification sent (simulated)");
+            } catch (notifError) {
+                console.error("❌ Error sending success notification:", notifError);
+            }
+        }
+
+        if (status === 'failed' && oldStatus !== 'failed') {
+            // Send failure notification
+            try {
+                await sendNotification(payment.student, 'payment_failed', {
+                    courseTitle: payment.course.title,
+                    courseId: payment.course._id.toString(),
+                    amount: payment.amount,
+                    transactionReference: payment.transactionId,
+                    reference: payment.mypaydReference,
+                    reason: 'Simulated payment failure'
+                });
+                console.log("✅ Payment failure notification sent (simulated)");
+            } catch (notifError) {
+                console.error("❌ Error sending failure notification:", notifError);
             }
         }
 
