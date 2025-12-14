@@ -59,7 +59,48 @@ exports.updateProgress = async (req, res) => {
         }
 
         if (completedLessons !== undefined) {
-            enrollment.completedLessons = completedLessons;
+            // Handle both formats:
+            // 1. Simple format from Flutter: [{"_id": "lessonId"}, ...]
+            // 2. Full format: [{lessonId: "...", moduleId: "...", ...}, ...]
+
+            // Get course to find moduleId for each lesson
+            const course = enrollment.course;
+
+            // Convert simple format to full format if needed
+            const processedLessons = completedLessons.map(lesson => {
+                // If lesson only has _id, find the module it belongs to
+                if (lesson._id && !lesson.lessonId && !lesson.moduleId) {
+                    const lessonId = lesson._id;
+
+                    // Find which module this lesson belongs to
+                    let moduleId = null;
+                    let lessonType = 'video';
+
+                    for (const module of course.modules) {
+                        const foundLesson = module.lessons.find(
+                            l => l._id.toString() === lessonId.toString()
+                        );
+                        if (foundLesson) {
+                            moduleId = module._id.toString();
+                            lessonType = foundLesson.type || 'video';
+                            break;
+                        }
+                    }
+
+                    // Return full format
+                    return {
+                        lessonId: lessonId,
+                        moduleId: moduleId,
+                        type: lessonType,
+                        completedAt: new Date()
+                    };
+                }
+
+                // Already in full format
+                return lesson;
+            });
+
+            enrollment.completedLessons = processedLessons;
         }
 
         enrollment.lastAccessedAt = new Date();
@@ -95,10 +136,15 @@ exports.updateProgress = async (req, res) => {
 
         res.json({
             success: true,
+            message: 'Progress updated successfully',
             enrollment
         });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        console.error('Error updating progress:', error);
+        res.status(500).json({
+            message: 'Server error',
+            error: error.message
+        });
     }
 };
 

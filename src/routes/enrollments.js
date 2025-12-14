@@ -25,17 +25,48 @@ router.get('/', auth, async (req, res) => {
   }
 });
 
-// Get user's enrollments
+// Get user's enrollments - FIXED VERSION
 router.get('/my-enrollments', auth, async (req, res) => {
   try {
-    const enrollments = await Enrollment.find({ student: req.user.userId })
-      .populate('course')
-      .sort({ createdAt: -1 });
+    const userId = req.user.userId || req.user.id;
 
-    res.json({ enrollments });
+    console.log('📚 Fetching enrollments for user:', userId);
+
+    const enrollments = await Enrollment.find({ student: userId })
+      .populate({
+        path: 'course',
+        select: 'title description category level price duration coverImage status tutor totalEnrollments',
+        populate: {
+          path: 'tutor',
+          select: 'name email'
+        }
+      })
+      .sort({ lastAccessedAt: -1 });
+
+    console.log(`✅ Found ${enrollments.length} total enrollments`);
+
+    // Filter out enrollments where course was deleted (course will be null)
+    const validEnrollments = enrollments.filter(enrollment => {
+      if (!enrollment.course) {
+        console.log(`⚠️ Enrollment ${enrollment._id} has deleted course - filtering out`);
+        return false;
+      }
+      return true;
+    });
+
+    console.log(`✅ Returning ${validEnrollments.length} valid enrollments with populated courses`);
+
+    res.json({
+      success: true,
+      enrollments: validEnrollments
+    });
   } catch (error) {
     console.error('Error fetching user enrollments:', error);
-    res.status(500).json({ message: 'Server error', error: error.message });
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
   }
 });
 
@@ -346,7 +377,7 @@ router.put('/:id/progress', auth, async (req, res) => {
   try {
     const { progress, completedLessons } = req.body;
 
-    const enrollment = await Enrollment.findById(req.params.id);
+    const enrollment = await Enrollment.findById(req.params.id).populate('course');
 
     if (!enrollment) {
       return res.status(404).json({ message: 'Enrollment not found' });
@@ -357,17 +388,82 @@ router.put('/:id/progress', auth, async (req, res) => {
       return res.status(403).json({ message: 'Not authorized' });
     }
 
+    const wasCompleted = enrollment.status === 'completed';
+
     if (progress !== undefined) {
       enrollment.progress = progress;
     }
 
     if (completedLessons !== undefined) {
-      enrollment.completedLessons = completedLessons;
+      // Handle both formats:
+      // 1. Simple format from Flutter: [{"_id": "lessonId"}, ...]
+      // 2. Full format: [{lessonId: "...", moduleId: "...", ...}, ...]
+
+      // Get course to find moduleId for each lesson
+      const course = enrollment.course;
+
+      // Convert simple format to full format if needed
+      const processedLessons = completedLessons.map(lesson => {
+        // If lesson only has _id, find the module it belongs to
+        if (lesson._id && !lesson.lessonId && !lesson.moduleId) {
+          const lessonId = lesson._id;
+
+          // Find which module this lesson belongs to
+          let moduleId = null;
+          let lessonType = 'video';
+
+          for (const module of course.modules) {
+            const foundLesson = module.lessons.find(
+              l => l._id.toString() === lessonId.toString()
+            );
+            if (foundLesson) {
+              moduleId = module._id.toString();
+              lessonType = foundLesson.type || 'video';
+              break;
+            }
+          }
+
+          // Return full format
+          return {
+            lessonId: lessonId,
+            moduleId: moduleId,
+            type: lessonType,
+            completedAt: new Date()
+          };
+        }
+
+        // Already in full format
+        return lesson;
+      });
+
+      enrollment.completedLessons = processedLessons;
     }
 
-    if (progress === 100 && enrollment.status !== 'completed') {
+    // Check if course just completed
+    if (progress === 100 && !wasCompleted) {
       enrollment.status = 'completed';
       enrollment.completedAt = new Date();
+
+      // Send completion notification to student
+      try {
+        const student = await User.findById(req.user.userId);
+
+        await sendNotification(req.user.userId, 'course_completed', {
+          courseTitle: enrollment.course.title,
+          courseId: enrollment.course._id
+        });
+
+        // Send notification to tutor about student completion
+        await sendNotification(enrollment.course.tutor, 'student_completed_course', {
+          courseTitle: enrollment.course.title,
+          courseId: enrollment.course._id,
+          studentName: student.name
+        });
+
+        console.log('✅ Course completion notifications sent');
+      } catch (notifError) {
+        console.error('Error sending completion notification:', notifError);
+      }
     }
 
     enrollment.lastAccessedAt = new Date();
@@ -376,7 +472,8 @@ router.put('/:id/progress', auth, async (req, res) => {
     await enrollment.populate('course');
 
     res.json({
-      message: 'Progress updated',
+      success: true,
+      message: 'Progress updated successfully',
       enrollment,
     });
   } catch (error) {
