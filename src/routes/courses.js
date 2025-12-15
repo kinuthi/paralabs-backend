@@ -5,9 +5,41 @@ const Course = require('../models/Course');
 const User = require('../models/User');
 const Enrollment = require('../models/Enrollment');
 const { upload, uploadResource, deleteFromSpaces } = require('../config/upload');
+const discountController = require('../controllers/discountController');
 
 // Import auth middleware
 const auth = require('../middleware/auth');
+
+// ============================================================================
+// DISCOUNT & PRICING ROUTES (public and tutor/admin)
+// ============================================================================
+
+// Public - Get active discounts for a course
+router.get('/:courseId/discounts/active', discountController.getActiveDiscounts);
+
+// Public - Validate discount code
+router.get('/:courseId/discounts/:code/validate', discountController.validateDiscountCode);
+
+// Public - Get corporate pricing quote
+router.get('/:courseId/corporate-pricing/quote', discountController.getCorporatePricingQuote);
+
+// Tutor/Admin - Manage discount codes
+router.post('/:courseId/discounts', auth, discountController.addDiscountCode);
+router.get('/:courseId/discounts', auth, discountController.getCourseDiscounts);
+router.put('/:courseId/discounts/:discountId', auth, discountController.updateDiscountCode);
+router.delete('/:courseId/discounts/:discountId', auth, discountController.deleteDiscountCode);
+
+// Tutor/Admin - Manage sales
+router.post('/:courseId/sale', auth, discountController.createCourseSale);
+router.delete('/:courseId/sale', auth, discountController.endCourseSale);
+
+// Tutor/Admin - Manage corporate pricing
+router.post('/:courseId/corporate-pricing', auth, discountController.setupCorporatePricing);
+router.delete('/:courseId/corporate-pricing', auth, discountController.disableCorporatePricing);
+
+// ============================================================================
+// EXISTING COURSE ROUTES
+// ============================================================================
 
 // Get my courses (tutor only) - MUST be before /:id route
 router.get('/my-courses', auth, async (req, res) => {
@@ -101,7 +133,7 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// Get single course by ID - No auth required
+// Get single course by ID - No auth required (includes pricing info)
 router.get('/:id', async (req, res) => {
   try {
     const course = await Course.findById(req.params.id)
@@ -111,7 +143,29 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ message: 'Course not found' });
     }
 
-    res.json({ course });
+    // Add effective price info
+    const effectivePrice = course.getEffectivePrice();
+    const courseData = course.toObject();
+    courseData.effectivePrice = effectivePrice;
+
+    // Add sale info if active
+    if (course.saleActive) {
+      courseData.saleInfo = {
+        salePrice: course.salePrice,
+        originalPrice: course.price,
+        savings: course.price - course.salePrice,
+        savingsPercentage: (((course.price - course.salePrice) / course.price) * 100).toFixed(2),
+        endDate: course.saleEndDate
+      };
+    }
+
+    // Add corporate pricing availability
+    if (course.corporatePricing && course.corporatePricing.enabled) {
+      courseData.corporatePricingAvailable = true;
+      courseData.corporatePricingCustomQuote = course.corporatePricing.customQuote;
+    }
+
+    res.json({ course: courseData });
   } catch (error) {
     console.error('Error fetching course:', error);
     res.status(500).json({ message: 'Server error', error: error.message });
@@ -441,24 +495,15 @@ router.put('/:id/reject', auth, async (req, res) => {
   }
 });
 
-// ========== MODULE MANAGEMENT ==========
-
-// Add module to course (Tutor/Admin)
+// ========== MODULE MANAGEMENT ========== (keeping existing code)
 router.post('/:id/modules', auth, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({ message: 'Course not found' });
-    }
-
-    // Check authorization
+    if (!course) return res.status(404).json({ message: 'Course not found' });
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
       return res.status(403).json({ message: 'Not authorized' });
     }
-
     const { title, description, duration } = req.body;
-
     course.modules.push({
       title,
       description,
@@ -466,9 +511,7 @@ router.post('/:id/modules', auth, async (req, res) => {
       order: course.modules.length,
       lessons: []
     });
-
     await course.save();
-
     res.json({ message: 'Module added successfully', course });
   } catch (error) {
     console.error('Error adding module:', error);
@@ -476,34 +519,20 @@ router.post('/:id/modules', auth, async (req, res) => {
   }
 });
 
-// Update module (Tutor/Admin)
 router.put('/:id/modules/:moduleId', auth, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({ message: 'Course not found' });
-    }
-
-    // Check authorization
+    if (!course) return res.status(404).json({ message: 'Course not found' });
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
       return res.status(403).json({ message: 'Not authorized' });
     }
-
     const module = course.modules.id(req.params.moduleId);
-
-    if (!module) {
-      return res.status(404).json({ message: 'Module not found' });
-    }
-
+    if (!module) return res.status(404).json({ message: 'Module not found' });
     const { title, description, duration } = req.body;
-
     if (title) module.title = title;
     if (description) module.description = description;
     if (duration !== undefined) module.duration = duration;
-
     await course.save();
-
     res.json({ message: 'Module updated successfully', course });
   } catch (error) {
     console.error('Error updating module:', error);
@@ -511,23 +540,15 @@ router.put('/:id/modules/:moduleId', auth, async (req, res) => {
   }
 });
 
-// Delete module (Tutor/Admin)
 router.delete('/:id/modules/:moduleId', auth, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({ message: 'Course not found' });
-    }
-
-    // Check authorization
+    if (!course) return res.status(404).json({ message: 'Course not found' });
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
       return res.status(403).json({ message: 'Not authorized' });
     }
-
     course.modules.pull(req.params.moduleId);
     await course.save();
-
     res.json({ message: 'Module deleted successfully', course });
   } catch (error) {
     console.error('Error deleting module:', error);
@@ -535,30 +556,17 @@ router.delete('/:id/modules/:moduleId', auth, async (req, res) => {
   }
 });
 
-// ========== LESSON MANAGEMENT ==========
-
-// Add lesson to module (Tutor/Admin)
+// ========== LESSON MANAGEMENT ========== (keeping existing routes)
 router.post('/:id/modules/:moduleId/lessons', auth, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({ message: 'Course not found' });
-    }
-
-    // Check authorization
+    if (!course) return res.status(404).json({ message: 'Course not found' });
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
       return res.status(403).json({ message: 'Not authorized' });
     }
-
     const module = course.modules.id(req.params.moduleId);
-
-    if (!module) {
-      return res.status(404).json({ message: 'Module not found' });
-    }
-
+    if (!module) return res.status(404).json({ message: 'Module not found' });
     const { title, type, content, videoUrl, duration, quizQuestions, passingScore } = req.body;
-
     const newLesson = {
       title,
       type: type || 'video',
@@ -567,16 +575,12 @@ router.post('/:id/modules/:moduleId/lessons', auth, async (req, res) => {
       duration: duration || 0,
       order: module.lessons.length
     };
-
-    // Add quiz data if lesson type is quiz
     if (type === 'quiz' && quizQuestions) {
       newLesson.quizQuestions = quizQuestions;
       newLesson.passingScore = passingScore || 70;
     }
-
     module.lessons.push(newLesson);
     await course.save();
-
     res.json({ message: 'Lesson added successfully', course });
   } catch (error) {
     console.error('Error adding lesson:', error);
@@ -584,48 +588,28 @@ router.post('/:id/modules/:moduleId/lessons', auth, async (req, res) => {
   }
 });
 
-// Update lesson (Tutor/Admin)
 router.put('/:id/modules/:moduleId/lessons/:lessonId', auth, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({ message: 'Course not found' });
-    }
-
-    // Check authorization
+    if (!course) return res.status(404).json({ message: 'Course not found' });
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
       return res.status(403).json({ message: 'Not authorized' });
     }
-
     const module = course.modules.id(req.params.moduleId);
-
-    if (!module) {
-      return res.status(404).json({ message: 'Module not found' });
-    }
-
+    if (!module) return res.status(404).json({ message: 'Module not found' });
     const lesson = module.lessons.id(req.params.lessonId);
-
-    if (!lesson) {
-      return res.status(404).json({ message: 'Lesson not found' });
-    }
-
+    if (!lesson) return res.status(404).json({ message: 'Lesson not found' });
     const { title, type, content, videoUrl, duration, quizQuestions, passingScore } = req.body;
-
     if (title) lesson.title = title;
     if (type) lesson.type = type;
     if (content !== undefined) lesson.content = content;
     if (videoUrl !== undefined) lesson.videoUrl = videoUrl;
     if (duration !== undefined) lesson.duration = duration;
-
-    // Update quiz data if provided
     if (type === 'quiz' && quizQuestions) {
       lesson.quizQuestions = quizQuestions;
       lesson.passingScore = passingScore || lesson.passingScore || 70;
     }
-
     await course.save();
-
     res.json({ message: 'Lesson updated successfully', course });
   } catch (error) {
     console.error('Error updating lesson:', error);
@@ -633,29 +617,17 @@ router.put('/:id/modules/:moduleId/lessons/:lessonId', auth, async (req, res) =>
   }
 });
 
-// Delete lesson (Tutor/Admin)
 router.delete('/:id/modules/:moduleId/lessons/:lessonId', auth, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({ message: 'Course not found' });
-    }
-
-    // Check authorization
+    if (!course) return res.status(404).json({ message: 'Course not found' });
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
       return res.status(403).json({ message: 'Not authorized' });
     }
-
     const module = course.modules.id(req.params.moduleId);
-
-    if (!module) {
-      return res.status(404).json({ message: 'Module not found' });
-    }
-
+    if (!module) return res.status(404).json({ message: 'Module not found' });
     module.lessons.pull(req.params.lessonId);
     await course.save();
-
     res.json({ message: 'Lesson deleted successfully', course });
   } catch (error) {
     console.error('Error deleting lesson:', error);
@@ -663,17 +635,11 @@ router.delete('/:id/modules/:moduleId/lessons/:lessonId', auth, async (req, res)
   }
 });
 
-// ========== COURSE RESOURCES MANAGEMENT ==========
-
-// Get course resources
+// ========== COURSE RESOURCES ========== (keeping existing code)
 router.get('/:id/resources', async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({ message: 'Course not found' });
-    }
-
+    if (!course) return res.status(404).json({ message: 'Course not found' });
     res.json({
       success: true,
       resources: course.resources,
@@ -685,10 +651,8 @@ router.get('/:id/resources', async (req, res) => {
   }
 });
 
-// Add resource to course (Tutor/Admin) - WITH ERROR HANDLING
 router.post('/:id/resources', auth, (req, res) => {
   uploadResource.single('file')(req, res, async (err) => {
-    // Handle multer errors
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({
@@ -710,40 +674,20 @@ router.post('/:id/resources', auth, (req, res) => {
       });
     }
 
-    // Continue with the actual handler
     try {
       const course = await Course.findById(req.params.id);
-
       if (!course) {
-        if (req.file && req.file.location) {
-          await deleteFromSpaces(req.file.location);
-        }
-        return res.status(404).json({
-          success: false,
-          message: 'Course not found'
-        });
+        if (req.file && req.file.location) await deleteFromSpaces(req.file.location);
+        return res.status(404).json({ success: false, message: 'Course not found' });
       }
-
-      // Check authorization
       if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
-        if (req.file && req.file.location) {
-          await deleteFromSpaces(req.file.location);
-        }
-        return res.status(403).json({
-          success: false,
-          message: 'Not authorized'
-        });
+        if (req.file && req.file.location) await deleteFromSpaces(req.file.location);
+        return res.status(403).json({ success: false, message: 'Not authorized' });
       }
-
       const { title, description, type, isDownloadable } = req.body;
-
       if (!req.file) {
-        return res.status(400).json({
-          success: false,
-          message: 'File is required'
-        });
+        return res.status(400).json({ success: false, message: 'File is required' });
       }
-
       const newResource = {
         title,
         description,
@@ -754,10 +698,8 @@ router.post('/:id/resources', auth, (req, res) => {
         isDownloadable: isDownloadable !== 'false',
         order: course.resources.length
       };
-
       course.resources.push(newResource);
       await course.save();
-
       res.status(201).json({
         success: true,
         message: 'Resource added successfully',
@@ -765,168 +707,70 @@ router.post('/:id/resources', auth, (req, res) => {
       });
     } catch (error) {
       console.error('Error adding resource:', error);
-      if (req.file && req.file.location) {
-        await deleteFromSpaces(req.file.location);
-      }
-      res.status(500).json({
-        success: false,
-        message: 'Server error',
-        error: error.message
-      });
+      if (req.file && req.file.location) await deleteFromSpaces(req.file.location);
+      res.status(500).json({ success: false, message: 'Server error', error: error.message });
     }
   });
 });
 
-// Update resource (Tutor/Admin)
 router.put('/:id/resources/:resourceId', auth, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({
-        success: false,
-        message: 'Course not found'
-      });
-    }
-
-    // Check authorization
+    if (!course) return res.status(404).json({ success: false, message: 'Course not found' });
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
-      return res.status(403).json({
-        success: false,
-        message: 'Not authorized'
-      });
+      return res.status(403).json({ success: false, message: 'Not authorized' });
     }
-
     const resource = course.resources.id(req.params.resourceId);
-
-    if (!resource) {
-      return res.status(404).json({
-        success: false,
-        message: 'Resource not found'
-      });
-    }
-
+    if (!resource) return res.status(404).json({ success: false, message: 'Resource not found' });
     const { title, description, type, isDownloadable } = req.body;
-
     if (title) resource.title = title;
     if (description !== undefined) resource.description = description;
     if (type) resource.type = type;
     if (isDownloadable !== undefined) resource.isDownloadable = isDownloadable;
-
     await course.save();
-
-    res.json({
-      success: true,
-      message: 'Resource updated successfully',
-      resource
-    });
+    res.json({ success: true, message: 'Resource updated successfully', resource });
   } catch (error) {
     console.error('Error updating resource:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
+    res.status(500).json({ success: false, message: 'Server error', error: error.message });
   }
 });
 
-// Delete resource (Tutor/Admin)
 router.delete('/:id/resources/:resourceId', auth, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({
-        success: false,
-        message: 'Course not found'
-      });
-    }
-
-    // Check authorization
+    if (!course) return res.status(404).json({ success: false, message: 'Course not found' });
     if (req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
-      return res.status(403).json({
-        success: false,
-        message: 'Not authorized'
-      });
+      return res.status(403).json({ success: false, message: 'Not authorized' });
     }
-
     const resource = course.resources.id(req.params.resourceId);
-
-    if (!resource) {
-      return res.status(404).json({
-        success: false,
-        message: 'Resource not found'
-      });
-    }
-
-    // Delete file from storage
-    if (resource.fileUrl) {
-      await deleteFromSpaces(resource.fileUrl);
-    }
-
+    if (!resource) return res.status(404).json({ success: false, message: 'Resource not found' });
+    if (resource.fileUrl) await deleteFromSpaces(resource.fileUrl);
     course.resources.pull(req.params.resourceId);
     await course.save();
-
-    res.json({
-      success: true,
-      message: 'Resource deleted successfully'
-    });
+    res.json({ success: true, message: 'Resource deleted successfully' });
   } catch (error) {
     console.error('Error deleting resource:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
+    res.status(500).json({ success: false, message: 'Server error', error: error.message });
   }
 });
 
-// Download resource (Enrolled students only)
 router.get('/:id/resources/:resourceId/download', auth, async (req, res) => {
   try {
     const course = await Course.findById(req.params.id);
-
-    if (!course) {
-      return res.status(404).json({
-        success: false,
-        message: 'Course not found'
-      });
-    }
-
-    // Check if user is enrolled or is tutor/admin
+    if (!course) return res.status(404).json({ success: false, message: 'Course not found' });
     const enrollment = await Enrollment.findOne({
       student: req.user.userId,
       course: req.params.id
     });
-
     if (!enrollment && req.user.role !== 'admin' && course.tutor.toString() !== req.user.userId) {
-      return res.status(403).json({
-        success: false,
-        message: 'You must be enrolled to access resources'
-      });
+      return res.status(403).json({ success: false, message: 'You must be enrolled to access resources' });
     }
-
     const resource = course.resources.id(req.params.resourceId);
-
-    if (!resource) {
-      return res.status(404).json({
-        success: false,
-        message: 'Resource not found'
-      });
-    }
-
+    if (!resource) return res.status(404).json({ success: false, message: 'Resource not found' });
     if (!resource.isDownloadable) {
-      return res.status(403).json({
-        success: false,
-        message: 'This resource is not downloadable'
-      });
+      return res.status(403).json({ success: false, message: 'This resource is not downloadable' });
     }
-
-    // Track download
-    if (enrollment) {
-      await enrollment.trackResourceDownload(resource._id);
-    }
-
+    if (enrollment) await enrollment.trackResourceDownload(resource._id);
     res.json({
       success: true,
       fileUrl: resource.fileUrl,
@@ -935,11 +779,7 @@ router.get('/:id/resources/:resourceId/download', auth, async (req, res) => {
     });
   } catch (error) {
     console.error('Error downloading resource:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
+    res.status(500).json({ success: false, message: 'Server error', error: error.message });
   }
 });
 

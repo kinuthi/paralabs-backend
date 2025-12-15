@@ -5,25 +5,53 @@ const paymentController = require('../controllers/paymentController');
 
 const rawBodyMiddleware = express.raw({ type: 'application/json' });
 
-// Webhook (no auth)
+// ============================================================================
+// WEBHOOK (no auth - called by MyPayD)
+// ============================================================================
 router.post('/webhook', rawBodyMiddleware, paymentController.mypaydWebhook);
 
-// Specific routes FIRST (before parameterized routes)
+// ============================================================================
+// INDIVIDUAL PAYMENTS
+// ============================================================================
+
+// M-Pesa payment with optional discount code
 router.post('/mpesa/initiate', auth, paymentController.initiatePayment);
 router.post('/initiate', auth, paymentController.initiatePayment);
+
+// Card payment with optional discount code
 router.post('/card', auth, paymentController.initiateCardPayment);
+
+// Payment verification and status
 router.get('/verify/:reference', auth, paymentController.verifyPayment);
 router.get('/my-payments', auth, paymentController.getPaymentHistory);
 router.get('/poll/:reference', auth, paymentController.pollPaymentStatus);
+
+// ============================================================================
+// CORPORATE BULK PURCHASES
+// ============================================================================
+
+// Initiate corporate bulk purchase (Corporate accounts only)
+router.post('/corporate-purchase', auth, paymentController.initiateCorporatePurchase);
+
+// ============================================================================
+// ADMIN PAYMENT MANAGEMENT
+// ============================================================================
+
+// Testing and utilities
 router.get('/test-connection', auth, paymentController.testConnection);
-router.get('/stats', auth, paymentController.getPaymentStats);
-router.get('/analytics', auth, paymentController.getPaymentAnalytics);
 router.post('/simulate-webhook', auth, paymentController.simulateWebhook);
 
-// General listing route
+// Statistics and analytics
+router.get('/stats', auth, paymentController.getPaymentStats);
+router.get('/analytics', auth, paymentController.getPaymentAnalytics);
+
+// Payment listing (Admin only)
 router.get('/', auth, paymentController.getAllPayments);
 
-// Parameterized routes LAST (most generic)
+// ============================================================================
+// SPECIFIC PAYMENT OPERATIONS (parameterized routes last)
+// ============================================================================
+
 router.get('/:id', auth, paymentController.getPaymentById);
 router.post('/:id/refund', auth, paymentController.refundPayment);
 router.get('/:id/check-status', auth, paymentController.checkPaymentStatus);

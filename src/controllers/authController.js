@@ -1,7 +1,7 @@
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
 
-// Login with device management
+// Login with device management and corporate support
 exports.login = async (req, res) => {
     try {
         const { email, password, deviceId, deviceName, deviceType } = req.body;
@@ -28,8 +28,8 @@ exports.login = async (req, res) => {
             return res.status(401).json({ message: 'Invalid credentials' });
         }
 
-        // For students, handle device registration
-        if (user.role === 'student') {
+        // For students (not corporate), handle device registration
+        if (user.role === 'student' && !user.isCorporate && !user.corporateAccount) {
             if (!deviceId) {
                 return res.status(400).json({
                     message: 'Device identification required',
@@ -70,13 +70,15 @@ exports.login = async (req, res) => {
                 userId: user._id,
                 email: user.email,
                 role: user.role,
-                deviceId: deviceId
+                deviceId: deviceId,
+                isCorporate: user.isCorporate || false,
+                corporateAccount: user.corporateAccount || null
             },
             process.env.JWT_SECRET,
             { expiresIn: '7d' }
         );
 
-        res.json({
+        const responseData = {
             success: true,
             token,
             user: {
@@ -87,9 +89,28 @@ exports.login = async (req, res) => {
                 phone: user.phone,
                 emailVerified: user.emailVerified,
                 phoneVerified: user.phoneVerified,
-                devices: user.role === 'student' ? user.devices : undefined
+                devices: user.role === 'student' && !user.corporateAccount ? user.devices : undefined,
+                isCorporate: user.isCorporate || false
             }
-        });
+        };
+
+        // Add corporate details if corporate account
+        if (user.isCorporate && user.corporateDetails) {
+            responseData.user.corporateDetails = {
+                companyName: user.corporateDetails.companyName,
+                companyEmail: user.corporateDetails.companyEmail
+            };
+        }
+
+        // Add corporate account info if employee
+        if (user.corporateAccount) {
+            responseData.user.corporateEmployee = true;
+            responseData.user.department = user.department;
+            responseData.user.position = user.position;
+            responseData.user.employeeId = user.employeeId;
+        }
+
+        res.json(responseData);
     } catch (error) {
         console.error('Login error:', error);
         res.status(500).json({
@@ -197,8 +218,8 @@ exports.logout = async (req, res) => {
             });
         }
 
-        // Remove current device if student
-        if (user.role === 'student' && req.user.deviceId) {
+        // Remove current device if student and not corporate
+        if (user.role === 'student' && !user.corporateAccount && req.user.deviceId) {
             await user.removeDevice(req.user.deviceId);
         }
 

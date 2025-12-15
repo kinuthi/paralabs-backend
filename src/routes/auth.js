@@ -7,10 +7,31 @@ const OTP = require('../models/OTP');
 const auth = require('../middleware/auth');
 const authController = require('../controllers/authController');
 
-// Register
+// Register (supports both individual and corporate)
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password, role, phone, otp, deviceId, deviceName, deviceType } = req.body;
+    const {
+      name,
+      email,
+      password,
+      role,
+      phone,
+      otp,
+      deviceId,
+      deviceName,
+      deviceType,
+      // Corporate fields
+      isCorporate,
+      companyName,
+      companyEmail,
+      companyPhone,
+      companyAddress,
+      taxId,
+      registrationNumber,
+      industry,
+      website,
+      billingEmail
+    } = req.body;
 
     // Validate required fields
     if (!name || !email || !password) {
@@ -43,19 +64,42 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ message: 'User already exists' });
     }
 
-    // Create user
-    const user = await User.create({
+    // Prepare user data
+    const userData = {
       name,
       email: email.toLowerCase(),
       password,
-      role: role || 'student',
+      role: isCorporate ? 'corporate' : (role || 'student'),
       phone,
       emailVerified: true,
       isActive: true,
-    });
+      isCorporate: isCorporate || false
+    };
 
-    // For students, register device
-    if (user.role === 'student' && deviceId) {
+    // Add corporate details if registering as corporate
+    if (isCorporate) {
+      if (!companyName) {
+        return res.status(400).json({ message: 'Company name is required for corporate accounts' });
+      }
+
+      userData.corporateDetails = {
+        companyName,
+        companyEmail: companyEmail || email,
+        companyPhone: companyPhone || phone,
+        companyAddress,
+        taxId,
+        registrationNumber,
+        industry,
+        website,
+        billingEmail: billingEmail || email
+      };
+    }
+
+    // Create user
+    const user = await User.create(userData);
+
+    // For students (non-corporate), register device
+    if (user.role === 'student' && !user.isCorporate && deviceId) {
       try {
         await user.addDevice({
           deviceId,
@@ -79,13 +123,14 @@ router.post('/register', async (req, res) => {
         userId: user._id,
         email: user.email,
         role: user.role,
-        deviceId: deviceId
+        deviceId: deviceId,
+        isCorporate: user.isCorporate || false
       },
       process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
 
-    res.status(201).json({
+    const responseData = {
       success: true,
       message: 'Registration successful',
       token,
@@ -97,19 +142,30 @@ router.post('/register', async (req, res) => {
         phone: user.phone,
         emailVerified: user.emailVerified,
         phoneVerified: user.phoneVerified,
-        devices: user.role === 'student' ? user.devices : undefined
-      },
-    });
+        devices: (user.role === 'student' && !user.isCorporate) ? user.devices : undefined,
+        isCorporate: user.isCorporate || false
+      }
+    };
+
+    // Add corporate details if corporate account
+    if (user.isCorporate && user.corporateDetails) {
+      responseData.user.corporateDetails = {
+        companyName: user.corporateDetails.companyName,
+        companyEmail: user.corporateDetails.companyEmail
+      };
+    }
+
+    res.status(201).json(responseData);
   } catch (error) {
     console.error('Registration error:', error);
     res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
 
-// Login - Use controller method
+// Login - Use controller method (supports corporate)
 router.post('/login', authController.login);
 
-// Get current user
+// Get current user (enhanced with corporate info)
 router.get('/me', auth, async (req, res) => {
   try {
     const user = await User.findById(req.user.userId).select('-password');
@@ -118,7 +174,7 @@ router.get('/me', auth, async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    res.json({
+    const responseData = {
       success: true,
       user: {
         id: user._id,
@@ -129,10 +185,34 @@ router.get('/me', auth, async (req, res) => {
         emailVerified: user.emailVerified,
         phoneVerified: user.phoneVerified,
         isActive: user.isActive,
-        devices: user.role === 'student' ? user.devices : undefined,
-        maxDevices: user.role === 'student' ? user.maxDevices : undefined
-      },
-    });
+        devices: (user.role === 'student' && !user.corporateAccount) ? user.devices : undefined,
+        maxDevices: (user.role === 'student' && !user.corporateAccount) ? user.maxDevices : undefined,
+        isCorporate: user.isCorporate || false
+      }
+    };
+
+    // Add corporate details if corporate account
+    if (user.isCorporate && user.corporateDetails) {
+      responseData.user.corporateDetails = {
+        companyName: user.corporateDetails.companyName,
+        companyEmail: user.corporateDetails.companyEmail,
+        industry: user.corporateDetails.industry
+      };
+    }
+
+    // Add corporate employee details if applicable
+    if (user.corporateAccount) {
+      const corporateAccount = await User.findById(user.corporateAccount)
+        .select('corporateDetails.companyName');
+
+      responseData.user.corporateEmployee = true;
+      responseData.user.department = user.department;
+      responseData.user.position = user.position;
+      responseData.user.employeeId = user.employeeId;
+      responseData.user.companyName = corporateAccount?.corporateDetails?.companyName;
+    }
+
+    res.json(responseData);
   } catch (error) {
     console.error('Error fetching user:', error);
     res.status(500).json({ message: 'Server error', error: error.message });
