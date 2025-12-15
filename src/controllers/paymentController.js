@@ -1,7 +1,7 @@
 const Payment = require('../models/Payment');
 const Enrollment = require('../models/Enrollment');
 const Course = require('../models/Course');
-const CorporatePurchase = require('../models/CorporatePurchase');
+const CorporatePurchase = require('../models/Corporatepurchase');
 const User = require('../models/User');
 const axios = require('axios');
 const { sendNotification } = require('../utils/notificationHelper');
