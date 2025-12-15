@@ -50,7 +50,7 @@ const userSchema = new mongoose.Schema({
   },
   role: {
     type: String,
-    enum: ['student', 'tutor', 'admin'],
+    enum: ['student', 'tutor', 'admin', 'corporate'],
     default: 'student'
   },
   emailVerified: {
@@ -73,6 +73,81 @@ const userSchema = new mongoose.Schema({
   maxDevices: {
     type: Number,
     default: 2 // Only for students
+  },
+
+  // Corporate account fields
+  isCorporate: {
+    type: Boolean,
+    default: false
+  },
+  corporateDetails: {
+    companyName: {
+      type: String,
+      trim: true
+    },
+    companyEmail: {
+      type: String,
+      lowercase: true,
+      trim: true
+    },
+    companyPhone: {
+      type: String,
+      trim: true
+    },
+    companyAddress: {
+      street: String,
+      city: String,
+      state: String,
+      country: String,
+      postalCode: String
+    },
+    taxId: {
+      type: String,
+      trim: true
+    },
+    registrationNumber: {
+      type: String,
+      trim: true
+    },
+    industry: {
+      type: String,
+      trim: true
+    },
+    website: {
+      type: String,
+      trim: true
+    },
+    billingEmail: {
+      type: String,
+      lowercase: true,
+      trim: true
+    },
+    accountManager: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User' // Reference to admin who manages this account
+    }
+  },
+
+  // Corporate membership - for employees added to corporate account
+  corporateAccount: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User' // Reference to the corporate user who owns this account
+  },
+  addedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User' // Who added this user (corporate admin)
+  },
+  employeeId: {
+    type: String,
+    trim: true
+  },
+  department: {
+    type: String,
+    trim: true
+  },
+  position: {
+    type: String,
+    trim: true
   }
 }, {
   timestamps: true
@@ -141,5 +216,36 @@ userSchema.methods.removeDevice = async function (deviceId) {
 userSchema.methods.isDeviceAuthorized = function (deviceId) {
   return this.devices.some(d => d.deviceId === deviceId);
 };
+
+// Method to check if user is corporate admin
+userSchema.methods.isCorporateAdmin = function () {
+  return this.role === 'corporate' && this.isCorporate === true;
+};
+
+// Method to check if user is corporate employee
+userSchema.methods.isCorporateEmployee = function () {
+  return this.corporateAccount !== null && this.corporateAccount !== undefined;
+};
+
+// Static method to get corporate team members
+userSchema.statics.getCorporateTeamMembers = async function (corporateAccountId) {
+  return this.find({
+    corporateAccount: corporateAccountId,
+    isActive: true
+  }).select('-password');
+};
+
+// Static method to count team members
+userSchema.statics.countTeamMembers = async function (corporateAccountId) {
+  return this.countDocuments({
+    corporateAccount: corporateAccountId,
+    isActive: true
+  });
+};
+
+// Index for corporate account lookups
+userSchema.index({ corporateAccount: 1 });
+userSchema.index({ isCorporate: 1 });
+userSchema.index({ email: 1 });
 
 module.exports = mongoose.model('User', userSchema);
