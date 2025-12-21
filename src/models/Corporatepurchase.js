@@ -139,7 +139,7 @@ const corporatePurchaseSchema = new mongoose.Schema({
 });
 
 // Calculate seats available before save
-corporatePurchaseSchema.pre('save', function (next) {
+corporatePurchaseSchema.pre('save', async function () {
     this.seatsAvailable = this.numberOfSeats - this.seatsUsed;
 
     // Check if depleted
@@ -152,7 +152,7 @@ corporatePurchaseSchema.pre('save', function (next) {
         this.status = 'expired';
     }
 
-    next();
+    return;
 });
 
 // Method to assign seat to user

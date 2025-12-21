@@ -338,7 +338,7 @@ enrollmentSchema.statics.createBulkCorporateEnrollments = async function (enroll
 };
 
 // Pre-save middleware to set default values
-enrollmentSchema.pre('save', function (next) {
+enrollmentSchema.pre('save', async function () {
   // If corporate purchase, ensure fields are set
   if (this.isCorporatePurchase && !this.corporateBatchId) {
     this.corporateBatchId = `CORP-${Date.now()}-${this.corporateAccount}`;
@@ -349,7 +349,7 @@ enrollmentSchema.pre('save', function (next) {
     this.assignedAt = new Date();
   }
 
-  next();
+  return;
 });
 
 module.exports = mongoose.model('Enrollment', enrollmentSchema);
