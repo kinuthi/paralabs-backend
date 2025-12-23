@@ -120,11 +120,11 @@ async function seedDatabase() {
 
     // Find or create a tutor user
     let tutor = await User.findOne({ role: 'tutor' });
-    
+
     if (!tutor) {
       tutor = await User.create({
         name: 'John Kamau',
-        email: 'tutor@cleaningschool.co.ke',
+        email: 'tutor@paralabs.africa',
         phone: '254712345678',
         password: 'password123',
         role: 'tutor',

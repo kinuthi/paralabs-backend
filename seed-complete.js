@@ -7,7 +7,7 @@ const Payment = require('./src/models/Payment');
 
 const connectDB = async () => {
     try {
-        await mongoose.connect(process.env.MONGO_URI);
+        await mongoose.connect(process.env.MONGODB_URI);
         console.log('MongoDB connected');
     } catch (error) {
         console.error('MongoDB connection error:', error);
@@ -27,11 +27,11 @@ const seedData = async () => {
         // await Payment.deleteMany({});
 
         // Create admin user if doesn't exist
-        let admin = await User.findOne({ email: 'admin@cleaningschool.co.ke' });
+        let admin = await User.findOne({ email: 'admin@paralabs.africa' });
         if (!admin) {
             admin = await User.create({
                 name: 'Admin User',
-                email: 'admin@cleaningschool.co.ke',
+                email: 'admin@paralabs.africa',
                 phone: '+254700000001',
                 password: 'admin123',
                 role: 'admin',
@@ -41,11 +41,11 @@ const seedData = async () => {
         }
 
         // Create tutor if doesn't exist
-        let tutor = await User.findOne({ email: 'tutor@cleaningschool.co.ke' });
+        let tutor = await User.findOne({ email: 'tutor@paralabs.africa' });
         if (!tutor) {
             tutor = await User.create({
                 name: 'John Kamau',
-                email: 'tutor@cleaningschool.co.ke',
+                email: 'tutor@paralabs.africa',
                 phone: '+254700000002',
                 password: 'tutor123',
                 role: 'tutor',
@@ -84,7 +84,7 @@ const seedData = async () => {
         let coursesCount = await Course.countDocuments();
         if (coursesCount === 0) {
             console.log('Creating courses...');
-            
+
             const courses = await Course.create([
                 {
                     title: 'Introduction to Professional Cleaning',
@@ -226,12 +226,12 @@ const seedData = async () => {
             for (let i = 0; i < students.length; i++) {
                 const student = students[i];
                 const numEnrollments = Math.floor(Math.random() * 3) + 1; // 1-3 enrollments per student
-                
+
                 for (let j = 0; j < numEnrollments && j < courses.length; j++) {
                     const course = courses[j];
                     const progress = Math.floor(Math.random() * 100);
                     const status = progress === 100 ? 'completed' : 'active';
-                    
+
                     const enrollment = await Enrollment.create({
                         student: student._id,
                         course: course._id,
@@ -239,7 +239,7 @@ const seedData = async () => {
                         progress,
                         enrolledAt: new Date(Date.now() - Math.random() * 30 * 24 * 60 * 60 * 1000) // Random date in last 30 days
                     });
-                    
+
                     enrollments.push(enrollment);
 
                     // Create payment for enrollment
@@ -263,10 +263,10 @@ const seedData = async () => {
 
         console.log('\n✅ Seed completed successfully!');
         console.log('\nTest Accounts:');
-        console.log('Admin: admin@cleaningschool.co.ke / admin123');
-        console.log('Tutor: tutor@cleaningschool.co.ke / tutor123');
+        console.log('Admin: admin@paralabs.africa / admin123');
+        console.log('Tutor: tutor@paralabs.africa / tutor123');
         console.log('Student: student1@test.com / student123');
-        
+
         process.exit(0);
     } catch (error) {
         console.error('Seed error:', error);
